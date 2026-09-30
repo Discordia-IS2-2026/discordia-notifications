@@ -7,10 +7,13 @@ Guía breve para trabajar en `discordia-notifications`. Setup y comandos: ver `R
 ```
 src/
   index.ts                 arranque y apagado ordenado (SIGTERM/SIGINT)
-  app.ts                   servidor node:http: /livez, /readyz, 404
+  app.ts                   servidor node:http: ruteo por regex (/docs, /read-states, /livez, /readyz, 404)
   config/index.ts          loadConfig(env) + config; falla rápido si falta una env requerida
   logging/logger.ts        pino con redact (copia de discordia-servers); loggerFor(module)
-  http/                    errores HttpError, Problem Details, sendJson, withHttpHandling
+  http/                    errores HttpError, Problem Details, sendJson/readJson, withHttpHandling,
+                           identity.ts (x-user-id, igual que discordia-servers)
+  docs/                    openapi.ts (contrato) y routes.ts (/openapi.json y Swagger UI en /docs)
+  read-states/             API REST: controller, dto del ack, repository (SQL) y timeuuid.ts
   health/                  liveness.ts y readiness.ts (no comparten código), dependency-checks.ts
   infra/database/prisma.ts PrismaClient con @prisma/adapter-pg
   infra/rabbitmq/          connection.ts (reconexión + setups) y topology.ts (cola + DLQ)
@@ -38,6 +41,16 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
 - Logs: `loggerFor('<modulo>')`. No loguear tokens, emails ni contenido de mensajes.
 - Errores HTTP: lanzar `HttpError` o sus subclases; `withHttpHandling` responde con
   Problem Details (`application/problem+json`).
+- API REST:
+  - Identidad con `getUserId(req.headers)` (header `x-user-id` que inyecta el gateway;
+    401 si falta o no es UUID).
+  - Orden de validación, como en servers: método, parámetros de ruta, identidad y body.
+  - Los controllers reciben el repositorio por constructor (`createApp({ readStates })`)
+    para testear sin base.
+  - Endpoint nuevo: documentarlo en `src/docs/openapi.ts` en el mismo cambio.
+- Read-states: el señalador nunca retrocede (`GREATEST` en cada upsert). El ack toma el
+  timestamp del timeuuid (`timeuuidToDate`), nunca el reloj del cliente, recortado con
+  `LEAST(ts, now())`.
 - `/livez` no toca dependencias. `/readyz` verifica PostgreSQL, RabbitMQ y Redis con
   timeout, y nombra en el 503 la dependencia que falla.
 - RabbitMQ:

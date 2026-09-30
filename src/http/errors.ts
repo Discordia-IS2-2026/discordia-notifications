@@ -17,6 +17,20 @@ export class HttpError extends Error {
   }
 }
 
+export class BadRequestError extends HttpError {
+  constructor(detail: string) {
+    super(400, detail);
+    this.name = 'BadRequestError';
+  }
+}
+
+export class UnauthorizedError extends HttpError {
+  constructor(detail: string) {
+    super(401, detail);
+    this.name = 'UnauthorizedError';
+  }
+}
+
 export class NotFoundError extends HttpError {
   constructor(detail: string) {
     super(404, detail);
@@ -28,5 +42,19 @@ export class MethodNotAllowedError extends HttpError {
   constructor(allowedMethods: readonly string[], detail = 'method not allowed') {
     super(405, detail, undefined, { Allow: allowedMethods.join(', ') });
     this.name = 'MethodNotAllowedError';
+  }
+}
+
+export class PayloadTooLargeError extends HttpError {
+  constructor(detail: string) {
+    super(413, detail);
+    this.name = 'PayloadTooLargeError';
+  }
+}
+
+export class UnsupportedMediaTypeError extends HttpError {
+  constructor(detail: string) {
+    super(415, detail);
+    this.name = 'UnsupportedMediaTypeError';
   }
 }
