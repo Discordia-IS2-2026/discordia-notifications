@@ -141,3 +141,6 @@ dist
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
+
+# Cliente generado de Prisma (se regenera con `npm run prisma:generate`)
+/src/generated/prisma

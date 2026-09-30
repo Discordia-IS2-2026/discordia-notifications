@@ -1,0 +1,59 @@
+# AGENTS.md
+
+Guía breve para trabajar en `discordia-notifications`. Setup y comandos: ver `README.md`.
+
+## Estructura
+
+```
+src/
+  index.ts                 arranque y apagado ordenado (SIGTERM/SIGINT)
+  app.ts                   servidor node:http: /livez, /readyz, 404
+  config/index.ts          loadConfig(env) + config; falla rápido si falta una env requerida
+  logging/logger.ts        pino con redact (copia de discordia-servers); loggerFor(module)
+  http/                    errores HttpError, Problem Details, sendJson, withHttpHandling
+  health/                  liveness.ts y readiness.ts (no comparten código), dependency-checks.ts
+  infra/database/prisma.ts PrismaClient con @prisma/adapter-pg
+  infra/rabbitmq/          connection.ts (reconexión + setups) y topology.ts (cola + DLQ)
+  infra/redis.ts           clientes pub/sub (revocación + redis-adapter)
+  realtime/                Socket.IO: auth del handshake, revocación, rooms
+  consumers/               consumidores de RabbitMQ (hoy solo el de ejemplo)
+  generated/prisma/        cliente generado: no editar, no commitear
+prisma/                    schema.prisma + migrations/
+scripts/ensure-database.mjs  crea la base si no existe (antes de migrar)
+test/unit/                 node:test, sin dependencias externas (test/setup-env.ts)
+test/integration/          contra PostgreSQL, RabbitMQ y Redis reales
+docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
+```
+
+## Convenciones
+
+- Se sigue a `discordia-servers`: ESM + TypeScript `NodeNext`, imports con extensión
+  `.js`, `import type` obligatorio, Prettier (comillas simples, 100 columnas), Node 24.
+- Configuración solo por `process.env`, centralizada en `src/config/index.ts`. Nada de
+  secretos en el código ni en el compose. Toda variable nueva va también a `.env.example`
+  y al README.
+- Logs: `loggerFor('<modulo>')`. No loguear tokens, emails ni contenido de mensajes.
+- Errores HTTP: lanzar `HttpError` o sus subclases; `withHttpHandling` responde con
+  Problem Details (`application/problem+json`).
+- `/livez` no toca dependencias. `/readyz` verifica PostgreSQL, RabbitMQ y Redis con
+  timeout, y nombra en el 503 la dependencia que falla.
+- RabbitMQ:
+  - Cada consumidor tiene su propia cola `discordia-notifications.<propósito>`,
+    declarada con `declareQueueWithDlq` y registrada con `rabbitmq.addSetup(...)` para
+    que se recree al reconectar.
+  - Ack manual; los mensajes inválidos van a la DLQ con `nack(msg, false, false)`.
+  - Los consumidores tienen que ser idempotentes por `eventId` (tabla
+    `processed_events`) y tolerar desorden: servers publica at-least-once.
+- Socket.IO:
+  - El path es `/notifications/socket.io`.
+  - El adapter usa la key `discordia-notifications`, para no cruzarse con messaging en el
+    mismo Redis.
+  - Para emitirle a un usuario: `io.to(userRoom(userId))`.
+- Tests: `node:test` + `tsx`. Gate de cobertura del 70% (líneas, branches y funciones)
+  en `npm run test:coverage`. Inyectar dependencias en lugar de usar módulos globales
+  para poder testear sin infraestructura.
+- Migraciones: `npm run prisma:migrate -- --name <nombre>`. Nunca editar una migración
+  ya aplicada.
+- Decisiones de arquitectura: un ADR en `docs/adr/`. Contratos de eventos que publique o
+  consuma el servicio: `docs/contracts/`.
+- Git: no pushear.
