@@ -1,0 +1,62 @@
+# Levanta discordia-notifications contra la infraestructura compartida de
+# discordia-infra (PostgreSQL, RabbitMQ, Redis). Requisito: tener infra arriba
+# primero (`docker compose up -d` en discordia-infra). Ver README.
+#
+# Credenciales: los defaults son los de desarrollo que ya usa discordia-infra.
+# JWT_SECRET no tiene default: se toma del entorno o del .env de este repo.
+name: discordia-notifications
+
+x-database-url: &database-url postgresql://${POSTGRES_USER:-discordia}:${POSTGRES_PASSWORD:-discordia}@postgres:5432/${NOTIFICATIONS_DB:-discordia_notifications}
+
+services:
+  # Crea la base si no existe (el postgres-init de infra solo corre con el
+  # volumen vacío) y aplica las migraciones. Reutiliza el stage de build.
+  notifications-migrate:
+    build:
+      context: .
+      target: build
+    environment:
+      DATABASE_URL: *database-url
+    command: ['sh', '-c', 'node scripts/ensure-database.mjs && npx prisma migrate deploy']
+    networks:
+      - infra
+    restart: 'no'
+
+  notifications:
+    build: .
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      PORT: 4040
+      DATABASE_URL: *database-url
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672
+      RABBITMQ_MESSAGING_EXCHANGE: discordia.messaging
+      RABBITMQ_SERVERS_EXCHANGE: discordia.servers
+      EXAMPLE_CONSUMER_ENABLED: ${EXAMPLE_CONSUMER_ENABLED:-false}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (same value as discordia-infra/.env)}
+    ports:
+      - '4040:4040'
+    depends_on:
+      notifications-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4040/readyz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - infra
+
+networks:
+  # Red por defecto del compose de discordia-infra (proyecto "discordia-infra").
+  infra:
+    external: true
+    name: ${INFRA_NETWORK:-discordia-infra_default}
