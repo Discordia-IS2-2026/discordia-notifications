@@ -1,0 +1,41 @@
+import type { Logger } from 'pino';
+
+import { parseMessagingEvent } from '../events/parse.js';
+import type { MessageCreatedEvent } from '../events/schemas.js';
+import type { ChannelSetup } from '../infra/rabbitmq/connection.js';
+import { createEventConsumer } from './event-consumer.js';
+import type { RetryPolicy } from './event-consumer.js';
+import { createEventProcessor, projectMessagingEvent } from './event-processor.js';
+import type { TransactionalDb } from './event-processor.js';
+
+export const MESSAGING_QUEUE = 'discordia-notifications.messaging';
+
+export const MESSAGING_ROUTING_KEYS = ['message.created'] as const;
+
+export interface MessagingConsumerOptions {
+  db: TransactionalDb;
+  /** Exchange de discordia-messaging (RABBITMQ_MESSAGING_EXCHANGE). */
+  exchange: string;
+  logger: Logger;
+  /** Solo para tests: una cola propia para no competir con el servicio corriendo. */
+  queue?: string;
+  retry?: RetryPolicy;
+}
+
+/** Última actividad por canal y señalador del autor, desde discordia-messaging. */
+export const messagingConsumer = ({
+  db,
+  exchange,
+  logger,
+  queue = MESSAGING_QUEUE,
+  retry,
+}: MessagingConsumerOptions): ChannelSetup =>
+  createEventConsumer<MessageCreatedEvent>({
+    queue,
+    exchange,
+    routingKeys: MESSAGING_ROUTING_KEYS,
+    parse: parseMessagingEvent,
+    process: createEventProcessor(db, projectMessagingEvent),
+    logger,
+    retry,
+  });

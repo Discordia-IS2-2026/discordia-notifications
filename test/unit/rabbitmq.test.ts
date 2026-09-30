@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import type { Channel, ConsumeMessage, connect } from 'amqplib';
-import type { Logger } from 'pino';
-import {
-  EXAMPLE_QUEUE,
-  exampleMessageCreatedConsumer,
-  handleExampleMessage,
-} from '../../src/consumers/example-message-created.consumer.js';
+import type { Channel, connect } from 'amqplib';
 import { RabbitMQConnection } from '../../src/infra/rabbitmq/connection.js';
 import { DEAD_LETTER_EXCHANGE, declareQueueWithDlq } from '../../src/infra/rabbitmq/topology.js';
 import { loggerFor } from '../../src/logging/logger.js';
@@ -295,85 +289,4 @@ test('declareQueueWithDlq declares the queue, its DLQ and every binding', async 
     ['bindQueue', 'discordia-notifications.mentions', 'discordia.messaging', 'message.created'],
     ['bindQueue', 'discordia-notifications.mentions', 'discordia.messaging', 'message.updated'],
   ]);
-});
-
-const message = (body: string, routingKey = 'message.created') =>
-  ({ content: Buffer.from(body), fields: { routingKey } }) as unknown as ConsumeMessage;
-
-const spyLogger = () => {
-  const entries: Array<[string, unknown]> = [];
-  const log = (level: string) => (context: unknown) => entries.push([level, context]);
-  return {
-    entries,
-    logger: { info: log('info'), warn: log('warn') } as unknown as Logger,
-  };
-};
-
-test('example consumer acks valid events and logs metadata without the content', () => {
-  const { channel, calls } = recordingChannel();
-  const { entries, logger: spy } = spyLogger();
-  const msg = message(
-    JSON.stringify({
-      eventId: 'e-1',
-      type: 'message.created',
-      channelId: 'c-1',
-      messageId: 'm-1',
-      authorId: 'u-1',
-      content: 'private text',
-    }),
-  );
-
-  handleExampleMessage(channel, msg, spy);
-
-  assert.deepEqual(calls, [['ack', msg]]);
-  assert.deepEqual(entries, [
-    [
-      'info',
-      {
-        eventId: 'e-1',
-        routingKey: 'message.created',
-        channelId: 'c-1',
-        messageId: 'm-1',
-        authorId: 'u-1',
-      },
-    ],
-  ]);
-});
-
-test('example consumer dead-letters malformed events', () => {
-  for (const body of ['not json', '[]', 'null', JSON.stringify({ channelId: 'c-1' })]) {
-    const { channel, calls } = recordingChannel();
-    const { entries, logger: spy } = spyLogger();
-    const msg = message(body);
-
-    handleExampleMessage(channel, msg, spy);
-
-    assert.deepEqual(calls, [['nack', msg, false, false]], body);
-    assert.equal(entries[0]?.[0], 'warn');
-  }
-});
-
-test('example consumer setup declares its queue and consumes with manual ack', async () => {
-  const { channel, calls } = recordingChannel();
-
-  await exampleMessageCreatedConsumer('discordia.messaging', logger)(channel);
-
-  const consume = calls.find(([name]) => name === 'consume');
-  assert.equal(consume?.[1], EXAMPLE_QUEUE);
-  assert.deepEqual(consume?.[3], { noAck: false });
-  assert.ok(
-    calls.some(
-      (call) =>
-        call[0] === 'bindQueue' &&
-        call[1] === EXAMPLE_QUEUE &&
-        call[2] === 'discordia.messaging' &&
-        call[3] === 'message.created',
-    ),
-  );
-
-  const onMessage = consume?.[2] as (msg: ConsumeMessage | null) => void;
-  onMessage(null); // consumer cancelado por el broker: se ignora
-  const msg = message(JSON.stringify({ eventId: 'e-2' }));
-  onMessage(msg);
-  assert.deepEqual(calls.at(-1), ['ack', msg]);
 });

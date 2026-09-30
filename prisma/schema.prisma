@@ -15,3 +15,53 @@ model ProcessedEvent {
 
   @@map("processed_events")
 }
+
+/// Proyección de membresías (eventos membership.* y server.deleted de
+/// discordia-servers). occurred_at es el timestamp de dominio del último evento
+/// aplicado: un evento más viejo que llega tarde no pisa uno más nuevo.
+/// Índice parcial (server_id) WHERE left_at IS NULL: se crea con SQL en la
+/// migración porque Prisma no soporta índices parciales.
+model ServerMembership {
+  userId     String    @map("user_id") @db.Uuid
+  serverId   String    @map("server_id") @db.Uuid
+  /// NULL si llegó el revoked antes que el added.
+  joinedAt   DateTime? @map("joined_at") @db.Timestamptz(6)
+  /// NULL mientras sigue siendo miembro.
+  leftAt     DateTime? @map("left_at") @db.Timestamptz(6)
+  occurredAt DateTime  @map("occurred_at") @db.Timestamptz(6)
+
+  @@id([userId, serverId])
+  @@map("server_memberships")
+}
+
+/// Servidores borrados (server.deleted): un membership.added tardío no los revive.
+model DeletedServer {
+  serverId  String   @id @map("server_id") @db.Uuid
+  deletedAt DateTime @map("deleted_at") @db.Timestamptz(6)
+
+  @@map("deleted_servers")
+}
+
+/// Última actividad por canal (message.created) y lápidas de canales borrados.
+model Channel {
+  channelId     String    @id @map("channel_id") @db.Uuid
+  /// Hoy message.created no lo trae; se completa con el primer evento que sí.
+  serverId      String?   @map("server_id") @db.Uuid
+  /// timeuuid de Cassandra (discordia-messaging).
+  lastMessageId String?   @map("last_message_id") @db.Uuid
+  lastMessageAt DateTime? @map("last_message_at") @db.Timestamptz(6)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@index([serverId])
+  @@map("channels")
+}
+
+/// Señalador de lectura: hasta cuándo leyó cada usuario cada canal.
+model ReadState {
+  userId     String   @map("user_id") @db.Uuid
+  channelId  String   @map("channel_id") @db.Uuid
+  lastReadAt DateTime @map("last_read_at") @db.Timestamptz(6)
+
+  @@id([userId, channelId])
+  @@map("read_states")
+}

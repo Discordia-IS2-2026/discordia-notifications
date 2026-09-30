@@ -13,8 +13,6 @@ export interface AppConfig {
     url: string;
     messagingExchange: string;
     serversExchange: string;
-    /** Consumidor de ejemplo de message.created (solo loguea). Apagado por defecto. */
-    exampleConsumerEnabled: boolean;
   };
   redis: {
     url: string;
@@ -41,19 +39,6 @@ const intFromEnv = (env: Env, name: string, fallback: number): number => {
   return value;
 };
 
-const boolFromEnv = (env: Env, name: string, fallback: boolean): boolean => {
-  const raw = env[name];
-
-  if (raw === undefined || raw === '') {
-    return fallback;
-  }
-
-  if (raw === 'true' || raw === '1') return true;
-  if (raw === 'false' || raw === '0') return false;
-
-  throw new Error(`Invalid value for ${name}: expected true/false, got "${raw}"`);
-};
-
 // Helper function to get required environment variables, throwing an error if they are missing
 const requiredEnv = (env: Env, name: string): string => {
   const value = env[name];
@@ -77,7 +62,6 @@ export const loadConfig = (env: Env): AppConfig => ({
     url: requiredEnv(env, 'RABBITMQ_URL'),
     messagingExchange: env.RABBITMQ_MESSAGING_EXCHANGE || 'discordia.messaging',
     serversExchange: env.RABBITMQ_SERVERS_EXCHANGE || 'discordia.servers',
-    exampleConsumerEnabled: boolFromEnv(env, 'EXAMPLE_CONSUMER_ENABLED', false),
   },
   redis: {
     url: requiredEnv(env, 'REDIS_URL'),
