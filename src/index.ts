@@ -2,7 +2,8 @@ import { createAdapter } from '@socket.io/redis-adapter';
 
 import { createApp } from './app.js';
 import { config } from './config/index.js';
-import { exampleMessageCreatedConsumer } from './consumers/example-message-created.consumer.js';
+import { messagingConsumer } from './consumers/messaging.consumer.js';
+import { serversConsumer } from './consumers/servers.consumer.js';
 import { dependencyChecks } from './health/dependency-checks.js';
 import { createReadinessProbe } from './health/readiness.js';
 import { disconnectPrisma, prisma } from './infra/database/prisma.js';
@@ -26,15 +27,23 @@ const main = async (): Promise<void> => {
   // reconecta solo en segundo plano; PostgreSQL conecta en la primera query.
   await initRedisClients();
 
+  // Consumidores registrados antes de start(): se aplican en cada (re)conexión.
+  // El prefetch (10) lo fija RabbitMQConnection sobre el channel compartido.
   const rabbitmq = new RabbitMQConnection(config.rabbitmq.url, loggerFor('rabbitmq'));
-  if (config.rabbitmq.exampleConsumerEnabled) {
-    await rabbitmq.addSetup(
-      exampleMessageCreatedConsumer(
-        config.rabbitmq.messagingExchange,
-        loggerFor('example-consumer'),
-      ),
-    );
-  }
+  await rabbitmq.addSetup(
+    serversConsumer({
+      db: prisma,
+      exchange: config.rabbitmq.serversExchange,
+      logger: loggerFor('servers-consumer'),
+    }),
+  );
+  await rabbitmq.addSetup(
+    messagingConsumer({
+      db: prisma,
+      exchange: config.rabbitmq.messagingExchange,
+      logger: loggerFor('messaging-consumer'),
+    }),
+  );
   await rabbitmq.start();
 
   const readiness = createReadinessProbe(
@@ -51,11 +60,7 @@ const main = async (): Promise<void> => {
 
   server.listen(config.port, () => {
     logger.info(
-      {
-        nodeEnv: config.nodeEnv,
-        port: config.port,
-        exampleConsumerEnabled: config.rabbitmq.exampleConsumerEnabled,
-      },
+      { nodeEnv: config.nodeEnv, port: config.port },
       'discordia-notifications listening',
     );
   });

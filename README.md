@@ -2,9 +2,10 @@
 
 Responsabilidad: Notificaciones in-app y push a partir de eventos de RabbitMQ, no leídas, marcado como leídas e historial. La DB solo persiste notificaciones, estado de lectura y device tokens.
 
-**Estado:** esqueleto sin lógica de negocio. Hoy expone `/livez` y `/readyz`, un
-Socket.IO autenticado y la infraestructura de RabbitMQ (conexión, colas con DLQ y un
-consumidor de ejemplo apagado por defecto).
+**Estado:** consume eventos de `discordia-servers` y `discordia-messaging` y mantiene en
+PostgreSQL la proyección para calcular los "no leídos": membresías, última actividad por
+canal y señaladores de lectura. Expone `/livez`, `/readyz` y un Socket.IO autenticado.
+Todavía no hay API REST ni eventos por Socket.IO.
 
 **Stack:** Node.js 24 · TypeScript (ESM) · PostgreSQL + Prisma 7 · RabbitMQ (amqplib) ·
 Socket.IO + Redis adapter · pino.
@@ -99,10 +100,29 @@ const socket = io('http://localhost:4040', {
 - La conexión se reintenta sola con backoff exponencial (hasta 30 s) y vuelve a declarar
   colas y consumidores en cada reconexión. Si el broker no está al arrancar, el servicio
   levanta igual y `/readyz` reporta `rabbitmq: unavailable`.
-- `EXAMPLE_CONSUMER_ENABLED=true` activa un consumidor de ejemplo que solo loguea
-  `message.created`. Su cola (`discordia-notifications.example-message-created`) es
-  durable: si lo activás y después lo apagás, sigue acumulando mensajes hasta que la
-  borres a mano (UI de management en `http://localhost:15672`).
+- Consumidores (detalle por evento en
+  [`docs/contracts/consumed-events.md`](docs/contracts/consumed-events.md)):
+  - `discordia-notifications.servers` ← `discordia.servers`: `membership.added`,
+    `membership.revoked`, `server.deleted` y `channel.deleted`.
+  - `discordia-notifications.messaging` ← `discordia.messaging`: `message.created`.
+- Cada evento se aplica en una transacción junto con su `eventId` en `processed_events`
+  (idempotencia), y se ackea después del commit. Los eventos inválidos van directo a la
+  DLQ. Los fallos transitorios se reintentan 3 veces con backoff y después van a la DLQ.
+
+## Modelo de datos
+
+| Tabla                | Qué guarda                                                                                                               |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `processed_events`   | `eventId` ya aplicados (deduplicación de entregas repetidas)                                                             |
+| `server_memberships` | Membresías por usuario y servidor. `left_at` NULL = miembro activo; `occurred_at` = timestamp del último evento aplicado |
+| `deleted_servers`    | Servidores borrados: un `membership.added` tardío no los revive                                                          |
+| `channels`           | Último mensaje por canal (`last_message_id`/`last_message_at`), `server_id` (cuando se conoce) y lápida `deleted_at`     |
+| `read_states`        | Hasta cuándo leyó cada usuario cada canal (`last_read_at`)                                                               |
+
+Un canal tiene no leídos para un usuario cuando `channels.last_message_at >
+read_states.last_read_at`, o cuando no hay fila en `read_states`. Los eventos pueden
+llegar duplicados y fuera de orden: cada regla compara timestamps de dominio y nunca
+retrocede.
 
 ## Variables de entorno
 
@@ -117,26 +137,25 @@ const socket = io('http://localhost:4040', {
 | `NODE_ENV`                    | no        | `development`         |                                                     |
 | `RABBITMQ_MESSAGING_EXCHANGE` | no        | `discordia.messaging` | Exchange de eventos de messaging                    |
 | `RABBITMQ_SERVERS_EXCHANGE`   | no        | `discordia.servers`   | Exchange de eventos de servers                      |
-| `EXAMPLE_CONSUMER_ENABLED`    | no        | `false`               | Consumidor de ejemplo de `message.created`          |
 
 La configuración falla al arrancar si falta una variable requerida
 (`src/config/index.ts`). Nunca commitear `.env`; solo `.env.example`.
 
 ## Comandos
 
-| Comando                                                       | Qué hace                                                          |
-| ------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `npm run dev`                                                 | Servidor con recarga (`tsx watch`)                                |
-| `npm run build` / `npm start`                                 | Compila a `dist/` y lo ejecuta                                    |
-| `npm test`                                                    | Tests unitarios (sin dependencias externas)                       |
-| `npm run test:coverage`                                       | Unitarios con gate de 70% (líneas, branches, funciones)           |
-| `npm run test:integration`                                    | `/readyz` contra PostgreSQL, RabbitMQ y Redis reales (usa `.env`) |
-| `npm run lint` / `npm run typecheck` / `npm run format:check` | Chequeos estáticos                                                |
-| `npm run check`                                               | Formato + lint + typecheck + coverage + build                     |
-| `npm run db:ensure`                                           | Crea la base de `DATABASE_URL` si no existe                       |
-| `npm run prisma:generate`                                     | Genera el cliente en `src/generated/prisma`                       |
-| `npm run prisma:migrate`                                      | Crea una migración nueva (desarrollo)                             |
-| `npm run prisma:deploy`                                       | Aplica las migraciones pendientes                                 |
+| Comando                                                       | Qué hace                                                                                                 |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                                                 | Servidor con recarga (`tsx watch`)                                                                       |
+| `npm run build` / `npm start`                                 | Compila a `dist/` y lo ejecuta                                                                           |
+| `npm test`                                                    | Tests unitarios (sin dependencias externas)                                                              |
+| `npm run test:coverage`                                       | Unitarios con gate de 70% (líneas, branches, funciones)                                                  |
+| `npm run test:integration`                                    | `/readyz`, proyecciones y consumidores contra PostgreSQL (migrado), RabbitMQ y Redis reales (usa `.env`) |
+| `npm run lint` / `npm run typecheck` / `npm run format:check` | Chequeos estáticos                                                                                       |
+| `npm run check`                                               | Formato + lint + typecheck + coverage + build                                                            |
+| `npm run db:ensure`                                           | Crea la base de `DATABASE_URL` si no existe                                                              |
+| `npm run prisma:generate`                                     | Genera el cliente en `src/generated/prisma`                                                              |
+| `npm run prisma:migrate`                                      | Crea una migración nueva (desarrollo)                                                                    |
+| `npm run prisma:deploy`                                       | Aplica las migraciones pendientes                                                                        |
 
 ## CI
 
@@ -144,8 +163,9 @@ La configuración falla al arrancar si falta una variable requerida
 
 - **Static checks:** Prisma validate, formato, lint, typecheck y build.
 - **Unit tests:** unitarios con el gate del 70%.
-- **Integración:** `/readyz` contra service containers de PostgreSQL 17, RabbitMQ 4 y
-  Redis 7, después de aplicar todas las migraciones sobre una base limpia.
+- **Integración:** `/readyz`, las reglas de cada evento y los consumidores (evento
+  válido en la base, inválido en la DLQ) contra service containers de PostgreSQL 17,
+  RabbitMQ 4 y Redis 7, después de aplicar todas las migraciones sobre una base limpia.
 
 Para que el CI bloquee el merge hay que marcarlo como check obligatorio en la branch
 protection de GitHub.

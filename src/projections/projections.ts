@@ -1,0 +1,165 @@
+import type { Prisma } from '../generated/prisma/client.js';
+import type {
+  ChannelDeletedEvent,
+  MembershipAddedEvent,
+  MembershipRevokedEvent,
+  MessageCreatedEvent,
+  ServerDeletedEvent,
+} from '../events/schemas.js';
+
+export type Tx = Prisma.TransactionClient;
+
+/**
+ * Cada función aplica un evento dentro de la transacción recibida y devuelve
+ * cuántas filas cambió: 0 significa que el evento llegó tarde (desorden) o no
+ * tenía nada que cambiar. Todas son idempotentes por sí mismas; la
+ * deduplicación por eventId la hace el procesador (processed_events).
+ *
+ * Los parámetros llevan cast explícito (::uuid, ::timestamptz) porque el driver
+ * los envía como texto.
+ */
+
+/**
+ * Serializa, dentro de la transacción, los eventos del mismo servidor: sin
+ * esto, un membership.added concurrente con server.deleted podría insertar una
+ * membresía abierta que el UPDATE de server.deleted no llega a ver.
+ */
+const lockServer = async (tx: Tx, serverId: string): Promise<void> => {
+  await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${serverId}::text, 0))`;
+};
+
+/** Upsert si joinedAt es más nuevo que el último evento aplicado; no revive servers borrados. */
+export const applyMembershipAdded = async (
+  tx: Tx,
+  { payload: { serverId, userId, joinedAt } }: MembershipAddedEvent,
+): Promise<number> => {
+  await lockServer(tx, serverId);
+  return tx.$executeRaw`
+    INSERT INTO server_memberships (user_id, server_id, joined_at, left_at, occurred_at)
+    SELECT ${userId}::uuid, ${serverId}::uuid, ${joinedAt}::timestamptz, NULL, ${joinedAt}::timestamptz
+    WHERE NOT EXISTS (SELECT 1 FROM deleted_servers WHERE server_id = ${serverId}::uuid)
+    ON CONFLICT (user_id, server_id) DO UPDATE SET
+      joined_at = EXCLUDED.joined_at,
+      left_at = NULL,
+      occurred_at = EXCLUDED.occurred_at
+    WHERE server_memberships.occurred_at < EXCLUDED.occurred_at
+  `;
+};
+
+/**
+ * Upsert si revokedAt es más nuevo. Sin fila previa se inserta cerrada y con
+ * joined_at NULL: así un added más viejo que llegue después no la reabre.
+ */
+export const applyMembershipRevoked = async (
+  tx: Tx,
+  { payload: { serverId, userId, revokedAt } }: MembershipRevokedEvent,
+): Promise<number> => {
+  await lockServer(tx, serverId);
+  return tx.$executeRaw`
+    INSERT INTO server_memberships (user_id, server_id, joined_at, left_at, occurred_at)
+    VALUES (${userId}::uuid, ${serverId}::uuid, NULL, ${revokedAt}::timestamptz, ${revokedAt}::timestamptz)
+    ON CONFLICT (user_id, server_id) DO UPDATE SET
+      left_at = EXCLUDED.left_at,
+      occurred_at = EXCLUDED.occurred_at
+    WHERE server_memberships.occurred_at < EXCLUDED.occurred_at
+  `;
+};
+
+/** Registra el borrado, cierra las membresías abiertas y marca los canales conocidos. */
+export const applyServerDeleted = async (
+  tx: Tx,
+  { payload: { serverId, deletedAt } }: ServerDeletedEvent,
+): Promise<number> => {
+  await lockServer(tx, serverId);
+  const inserted = await tx.$executeRaw`
+    INSERT INTO deleted_servers (server_id, deleted_at)
+    VALUES (${serverId}::uuid, ${deletedAt}::timestamptz)
+    ON CONFLICT (server_id) DO NOTHING
+  `;
+  const closedMemberships = await tx.$executeRaw`
+    UPDATE server_memberships
+    SET left_at = ${deletedAt}::timestamptz,
+        occurred_at = GREATEST(occurred_at, ${deletedAt}::timestamptz)
+    WHERE server_id = ${serverId}::uuid AND left_at IS NULL
+  `;
+  const deletedChannels = await tx.$executeRaw`
+    UPDATE channels
+    SET deleted_at = ${deletedAt}::timestamptz
+    WHERE server_id = ${serverId}::uuid AND deleted_at IS NULL
+  `;
+  return inserted + closedMemberships + deletedChannels;
+};
+
+/** Lápida del canal: el primer deletedAt y el primer serverId conocidos se conservan. */
+export const applyChannelDeleted = async (
+  tx: Tx,
+  { payload: { serverId, channelId, deletedAt } }: ChannelDeletedEvent,
+): Promise<number> => {
+  await lockServer(tx, serverId);
+  return tx.$executeRaw`
+    INSERT INTO channels (channel_id, server_id, deleted_at)
+    VALUES (${channelId}::uuid, ${serverId}::uuid, ${deletedAt}::timestamptz)
+    ON CONFLICT (channel_id) DO UPDATE SET
+      deleted_at = COALESCE(channels.deleted_at, EXCLUDED.deleted_at),
+      server_id = COALESCE(channels.server_id, EXCLUDED.server_id)
+    WHERE channels.deleted_at IS NULL OR channels.server_id IS NULL
+  `;
+};
+
+/**
+ * Avanza la última actividad del canal solo con un mensaje más nuevo, completa
+ * server_id si todavía no se conocía, y avanza el señalador del autor (su
+ * propio mensaje no le deja el canal como no leído).
+ *
+ * Si el server_id resultante corresponde a un servidor ya borrado, el canal
+ * nace (o queda) borrado: server.deleted solo pudo marcar los canales que ya
+ * existían cuando llegó.
+ */
+export const applyMessageCreated = async (
+  tx: Tx,
+  { channelId, messageId, authorId, createdAt, serverId }: MessageCreatedEvent,
+): Promise<number> => {
+  const knownServerId = serverId ?? null;
+  if (knownServerId) await lockServer(tx, knownServerId);
+
+  const channelChanges = await tx.$executeRaw`
+    INSERT INTO channels AS c (channel_id, server_id, last_message_id, last_message_at, deleted_at)
+    VALUES (
+      ${channelId}::uuid,
+      ${knownServerId}::uuid,
+      ${messageId}::uuid,
+      ${createdAt}::timestamptz,
+      (SELECT deleted_at FROM deleted_servers WHERE server_id = ${knownServerId}::uuid)
+    )
+    ON CONFLICT (channel_id) DO UPDATE SET
+      last_message_id = CASE
+        WHEN c.last_message_at IS NULL OR EXCLUDED.last_message_at > c.last_message_at
+          THEN EXCLUDED.last_message_id
+        ELSE c.last_message_id
+      END,
+      last_message_at = CASE
+        WHEN c.last_message_at IS NULL OR EXCLUDED.last_message_at > c.last_message_at
+          THEN EXCLUDED.last_message_at
+        ELSE c.last_message_at
+      END,
+      server_id = COALESCE(c.server_id, EXCLUDED.server_id),
+      deleted_at = COALESCE(
+        c.deleted_at,
+        (SELECT ds.deleted_at FROM deleted_servers ds
+          WHERE ds.server_id = COALESCE(c.server_id, EXCLUDED.server_id))
+      )
+    WHERE c.last_message_at IS NULL
+       OR EXCLUDED.last_message_at > c.last_message_at
+       OR (c.server_id IS NULL AND EXCLUDED.server_id IS NOT NULL)
+  `;
+
+  const readStateChanges = await tx.$executeRaw`
+    INSERT INTO read_states AS r (user_id, channel_id, last_read_at)
+    VALUES (${authorId}::uuid, ${channelId}::uuid, ${createdAt}::timestamptz)
+    ON CONFLICT (user_id, channel_id) DO UPDATE SET
+      last_read_at = GREATEST(r.last_read_at, EXCLUDED.last_read_at)
+    WHERE r.last_read_at < EXCLUDED.last_read_at
+  `;
+
+  return channelChanges + readStateChanges;
+};

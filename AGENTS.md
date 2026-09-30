@@ -16,7 +16,10 @@ src/
   infra/rabbitmq/          connection.ts (reconexión + setups) y topology.ts (cola + DLQ)
   infra/redis.ts           clientes pub/sub (revocación + redis-adapter)
   realtime/                Socket.IO: auth del handshake, revocación, rooms
-  consumers/               consumidores de RabbitMQ (hoy solo el de ejemplo)
+  events/                  schemas zod (schemas.ts) y parseo por routing key (parse.ts)
+  projections/             SQL de cada regla (upserts condicionales, lock por servidor)
+  consumers/               event-consumer.ts (ack/DLQ/reintentos), event-processor.ts
+                           (transacción + processed_events), servers/messaging.consumer.ts
   generated/prisma/        cliente generado: no editar, no commitear
 prisma/                    schema.prisma + migrations/
 scripts/ensure-database.mjs  crea la base si no existe (antes de migrar)
@@ -44,6 +47,15 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
   - Ack manual; los mensajes inválidos van a la DLQ con `nack(msg, false, false)`.
   - Los consumidores tienen que ser idempotentes por `eventId` (tabla
     `processed_events`) y tolerar desorden: servers publica at-least-once.
+  - Evento nuevo: schema en `src/events/schemas.ts`, routing key en el parser, regla en
+    `src/projections/`, test de integración por regla y entrada en
+    `docs/contracts/consumed-events.md`.
+  - Eventos de servers: datos de negocio SIEMPRE desde `payload` (la copia en la raíz
+    se ignora). `content` de messaging nunca se persiste ni se loguea.
+  - Reglas en SQL (`$executeRaw`) con cast explícito (`::uuid`, `::timestamptz`) y
+    comparación de timestamps de dominio. Devuelven filas afectadas: 0 = evento tardío.
+  - Eventos con `serverId`: tomar el advisory lock del servidor (`lockServer`) antes de
+    escribir.
 - Socket.IO:
   - El path es `/notifications/socket.io`.
   - El adapter usa la key `discordia-notifications`, para no cruzarse con messaging en el
@@ -56,4 +68,6 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
   ya aplicada.
 - Decisiones de arquitectura: un ADR en `docs/adr/`. Contratos de eventos que publique o
   consuma el servicio: `docs/contracts/`.
+- Índices que Prisma no soporta (parciales): SQL a mano en la migración. Prisma no los
+  ve como drift.
 - Git: no pushear.

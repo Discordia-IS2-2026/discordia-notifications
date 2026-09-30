@@ -32,7 +32,6 @@ services:
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672
       RABBITMQ_MESSAGING_EXCHANGE: discordia.messaging
       RABBITMQ_SERVERS_EXCHANGE: discordia.servers
-      EXAMPLE_CONSUMER_ENABLED: ${EXAMPLE_CONSUMER_ENABLED:-false}
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (same value as discordia-infra/.env)}
     ports:
