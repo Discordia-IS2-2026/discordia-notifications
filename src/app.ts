@@ -10,20 +10,23 @@ import { withHttpHandling } from './http/request-handler.js';
 import { loggerFor } from './logging/logger.js';
 import { ReadStatesController } from './read-states/read-states.controller.js';
 import type { ReadStatesRepository } from './read-states/read-states.repository.js';
+import type { RealtimeNotifier } from './realtime/notifier.js';
 
 const logger = loggerFor('http');
 
 export interface AppDependencies {
   readiness: ReadinessProbe;
   readStates: ReadStatesRepository;
+  /** Emite read_state.updated después de cada ack; sin él, no emite. */
+  realtime?: RealtimeNotifier;
 }
 
 /**
  * Servidor HTTP (node:http, igual que discordia-servers). Socket.IO se engancha
  * a este mismo servidor en src/realtime/socket-server.ts y atiende su propio path.
  */
-export const createApp = ({ readiness, readStates }: AppDependencies): http.Server => {
-  const readStatesController = new ReadStatesController(readStates);
+export const createApp = ({ readiness, readStates, realtime }: AppDependencies): http.Server => {
+  const readStatesController = new ReadStatesController(readStates, realtime);
 
   return http.createServer(
     withHttpHandling(async (req, res) => {

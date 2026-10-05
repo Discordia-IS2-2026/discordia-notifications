@@ -5,8 +5,9 @@ Responsabilidad: Notificaciones in-app y push a partir de eventos de RabbitMQ, n
 **Estado:** consume eventos de `discordia-servers` y `discordia-messaging` y mantiene en
 PostgreSQL la proyección para calcular los "no leídos": membresías, última actividad por
 canal y señaladores de lectura. Expone la API REST de read-states (`/read-states`),
-`/livez`, `/readyz`, la documentación OpenAPI (`/docs`) y un Socket.IO autenticado.
-Todavía no emite eventos por Socket.IO.
+`/livez`, `/readyz`, la documentación OpenAPI (`/docs`) y un Socket.IO autenticado que
+emite en tiempo real la actividad de los canales (`channel.activity`) y los cambios de
+lectura (`read_state.updated`).
 
 **Stack:** Node.js 24 · TypeScript (ESM) · PostgreSQL + Prisma 7 · RabbitMQ (amqplib) ·
 Socket.IO + Redis adapter · pino.
@@ -114,8 +115,20 @@ curl -i -X POST http://localhost:4040/read-states/ack-all -H "x-user-id: $USER_I
 - Auth: igual que `discordia-messaging`. El access token va en `auth.token`, firmado con
   `JWT_SECRET` y con `type: "access"`. Se rechaza si el token es anterior a
   `password_revoked:{userId}` en Redis.
-- Al conectar, el socket entra a la room `user:{userId}`. Todavía no se emite ningún
-  evento.
+- Rooms: al conectar, el socket entra a `user:{userId}` y a `server:{serverId}` por cada
+  membresía activa. Si la consulta de membresías falla, el handshake se rechaza y el
+  cliente reintenta. `membership.added`/`revoked` y `server.deleted` mueven los sockets
+  ya conectados entre rooms.
+- Eventos (contrato completo en
+  [`docs/contracts/socket-events.md`](docs/contracts/socket-events.md)):
+  - `channel.activity` → `server:{serverId}`: un `message.created` avanzó el último
+    mensaje del canal. Lleva `{ serverId, channelId, lastMessageId, lastMessageAt, authorId }`,
+    nunca el contenido.
+  - `read_state.updated` → `user:{userId}`: después de un ack (`{ channelId, lastReadAt }`)
+    o de un ack-all (`{ readAllAt }`), con el valor efectivo guardado.
+- Los emits van después del commit. Si fallan, se loguea un `warn` y no afectan el ack
+  a RabbitMQ ni la respuesta HTTP. Son avisos: el cliente reconcilia con
+  `GET /read-states` al (re)conectar.
 - Solo transporte WebSocket si se pasa por el gateway (el gateway solo proxya upgrades).
 
 ```js
@@ -126,6 +139,9 @@ const socket = io('http://localhost:4040', {
   auth: { token: accessToken },
   transports: ['websocket'],
 });
+
+socket.on('channel.activity', (event) => console.log('activity', event));
+socket.on('read_state.updated', (event) => console.log('read', event));
 ```
 
 > El gateway todavía no rutea este socket: hoy manda todos los upgrades a messaging.
@@ -185,19 +201,19 @@ La configuración falla al arrancar si falta una variable requerida
 
 ## Comandos
 
-| Comando                                                       | Qué hace                                                                                                                     |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `npm run dev`                                                 | Servidor con recarga (`tsx watch`)                                                                                           |
-| `npm run build` / `npm start`                                 | Compila a `dist/` y lo ejecuta                                                                                               |
-| `npm test`                                                    | Tests unitarios (sin dependencias externas)                                                                                  |
-| `npm run test:coverage`                                       | Unitarios con gate de 70% (líneas, branches, funciones)                                                                      |
-| `npm run test:integration`                                    | `/readyz`, proyecciones, consumidores y API de read-states contra PostgreSQL (migrado), RabbitMQ y Redis reales (usa `.env`) |
-| `npm run lint` / `npm run typecheck` / `npm run format:check` | Chequeos estáticos                                                                                                           |
-| `npm run check`                                               | Formato + lint + typecheck + coverage + build                                                                                |
-| `npm run db:ensure`                                           | Crea la base de `DATABASE_URL` si no existe                                                                                  |
-| `npm run prisma:generate`                                     | Genera el cliente en `src/generated/prisma`                                                                                  |
-| `npm run prisma:migrate`                                      | Crea una migración nueva (desarrollo)                                                                                        |
-| `npm run prisma:deploy`                                       | Aplica las migraciones pendientes                                                                                            |
+| Comando                                                       | Qué hace                                                                                                                                           |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                                                 | Servidor con recarga (`tsx watch`)                                                                                                                 |
+| `npm run build` / `npm start`                                 | Compila a `dist/` y lo ejecuta                                                                                                                     |
+| `npm test`                                                    | Tests unitarios (sin dependencias externas)                                                                                                        |
+| `npm run test:coverage`                                       | Unitarios con gate de 70% (líneas, branches, funciones)                                                                                            |
+| `npm run test:integration`                                    | `/readyz`, proyecciones, consumidores, API de read-states y eventos de Socket.IO contra PostgreSQL (migrado), RabbitMQ y Redis reales (usa `.env`) |
+| `npm run lint` / `npm run typecheck` / `npm run format:check` | Chequeos estáticos                                                                                                                                 |
+| `npm run check`                                               | Formato + lint + typecheck + coverage + build                                                                                                      |
+| `npm run db:ensure`                                           | Crea la base de `DATABASE_URL` si no existe                                                                                                        |
+| `npm run prisma:generate`                                     | Genera el cliente en `src/generated/prisma`                                                                                                        |
+| `npm run prisma:migrate`                                      | Crea una migración nueva (desarrollo)                                                                                                              |
+| `npm run prisma:deploy`                                       | Aplica las migraciones pendientes                                                                                                                  |
 
 ## CI
 

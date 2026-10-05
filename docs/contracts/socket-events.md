@@ -1,0 +1,127 @@
+# Eventos de Socket.IO de discordia-notifications
+
+Eventos en tiempo real para mantener actualizados los "no leídos" del cliente sin
+hacer polling de `GET /read-states`. Son **avisos**: el estado de verdad sigue siendo
+`GET /read-states`, y el cliente lo vuelve a pedir al conectar y al reconectar
+(Socket.IO no reenvía lo emitido mientras el socket estaba caído).
+
+## Conexión
+
+- **Path:** `/notifications/socket.io`. No es el default `/socket.io`, que usa
+  `discordia-messaging` detrás del mismo gateway.
+- **Auth:** el access token va en `auth.token` del handshake. Tiene que estar firmado
+  con `JWT_SECRET`, tener `type: "access"` y no ser anterior a
+  `password_revoked:{userId}` en Redis.
+- **Transporte:** si se pasa por el gateway, solo WebSocket (`transports: ['websocket']`).
+
+Errores de handshake (`connect_error`, `error.message`):
+
+| Mensaje                                             | Causa                                                              |
+| --------------------------------------------------- | ------------------------------------------------------------------ |
+| `missing or invalid access token in handshake auth` | Sin token, token inválido o vencido, o de tipo `refresh`           |
+| `access token has been revoked`                     | Token anterior a un reset de contraseña                            |
+| `revocation check failed`                           | Falló el chequeo de revocación                                     |
+| `could not load server memberships, please retry`   | Falló la consulta de membresías. Transitorio: el cliente reintenta |
+
+## Rooms
+
+| Room                | Quién está                                              |
+| ------------------- | ------------------------------------------------------- |
+| `user:{userId}`     | Todos los sockets del usuario (pestañas y dispositivos) |
+| `server:{serverId}` | Los sockets de los miembros activos del servidor        |
+
+- **Al conectar:** el socket entra a `user:{userId}` y a `server:{serverId}` por cada
+  membresía abierta (`left_at` NULL) de un servidor no borrado. Es el mismo criterio de
+  `GET /read-states`.
+- **En caliente:** siempre después del commit y solo si el evento se aplicó (no si fue
+  duplicado o llegó tarde).
+  - `membership.added`: los sockets del usuario entran a `server:{serverId}`.
+  - `membership.revoked`: los sockets del usuario salen de `server:{serverId}`.
+  - `server.deleted`: todos los sockets salen de `server:{serverId}`.
+- **Varias instancias:** las rooms y los emits pasan por el redis-adapter (key
+  `discordia-notifications`), así que alcanzan a los sockets de todas las instancias.
+
+**Ventana conocida:** un `membership.*` aplicado mientras un socket todavía está en el
+handshake (entre la consulta de membresías y el fin de la conexión) no lo alcanza.
+Queda corregido en la próxima reconexión.
+
+## Eventos (servidor → cliente)
+
+Los timestamps son ISO 8601 en UTC y los ids son UUID en minúsculas. Ningún evento lleva
+el contenido de los mensajes. Los eventos pueden llegar duplicados: aplicarlos dos
+veces tiene que dar el mismo resultado.
+
+### `channel.activity`
+
+- **Room:** `server:{serverId}`.
+- **Cuándo:** después del commit de un `message.created` que **avanzó** el último
+  mensaje del canal.
+- **Cuándo no se emite:**
+  - Si el evento fue duplicado o llegó tarde (un mensaje más viejo que el último
+    conocido).
+  - Si solo completó el `server_id` del canal.
+  - Si el canal no tiene `server_id` conocido o está borrado.
+- **`serverId`:** el que quedó guardado en el canal (del evento o de antes).
+
+```json
+{
+  "serverId": "uuid",
+  "channelId": "uuid",
+  "lastMessageId": "timeuuid",
+  "lastMessageAt": "2026-09-30T12:00:00.000Z",
+  "authorId": "uuid"
+}
+```
+
+El autor también lo recibe. El backend ya avanzó su señalador, así que el cliente no
+debería marcarle el canal como no leído si `authorId` es el usuario actual.
+
+### `read_state.updated`
+
+- **Room:** `user:{userId}`. Le llega a **todos** los sockets del usuario, incluido el
+  de la pestaña que hizo el ack. Sirve para sincronizar pestañas y dispositivos.
+- **Cuándo:** después de un `POST /read-states/:channelId/ack` o un
+  `POST /read-states/ack-all` que respondió 204.
+- **Valor:** siempre el **efectivo guardado**. Como el señalador nunca retrocede, un
+  ack con un mensaje más viejo emite el valor que ya estaba.
+
+Después de un ack de canal:
+
+```json
+{ "channelId": "uuid", "lastReadAt": "2026-09-30T12:34:56.789Z" }
+```
+
+Después de un ack-all:
+
+```json
+{ "readAllAt": "2026-09-30T13:00:00.000Z" }
+```
+
+El cliente distingue los dos por la presencia de `channelId` o de `readAllAt`.
+
+## Garantías
+
+- Los emits van siempre después del commit, nunca dentro de la transacción.
+- Un fallo al emitir se loguea en `warn` (solo tipo de evento e ids) y no afecta el ack
+  a RabbitMQ ni la respuesta HTTP.
+- Entrega **at-most-once**: no hay reintentos ni buffer para sockets desconectados. El
+  cliente reconcilia con `GET /read-states`.
+
+## Ejemplo
+
+```js
+import { io } from 'socket.io-client';
+
+const socket = io('http://localhost:4040', {
+  path: '/notifications/socket.io',
+  auth: { token: accessToken },
+  transports: ['websocket'],
+});
+
+socket.on('channel.activity', (event) => {
+  /* marcar event.channelId como no leído */
+});
+socket.on('read_state.updated', (event) => {
+  /* event.channelId ? marcar ese canal leído : marcar todo leído */
+});
+```

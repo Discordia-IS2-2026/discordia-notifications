@@ -8,7 +8,10 @@ import {
 } from '../../src/consumers/event-processor.js';
 import type { TransactionalDb } from '../../src/consumers/event-processor.js';
 import type { MessageCreatedEvent, ServersEvent } from '../../src/events/schemas.js';
-import type { Tx } from '../../src/projections/projections.js';
+import type { ChannelRow, Tx } from '../../src/projections/projections.js';
+import { createRealtimeNotifier } from '../../src/realtime/notifier.js';
+import type { RealtimeEffect, RealtimeNotifier } from '../../src/realtime/notifier.js';
+import { fakeIo, spyLogger } from '../helpers/fake-io.js';
 
 // La semántica real de cada SQL se prueba contra PostgreSQL en
 // test/integration/projections.test.ts; acá solo el flujo de la transacción.
@@ -18,8 +21,11 @@ interface FakeTx {
   statements: string[];
 }
 
-/** Tx falso: cada $executeRaw devuelve el siguiente valor de `counts`. */
-const fakeTx = (counts: number[]): FakeTx => {
+/**
+ * Tx falso: cada $executeRaw devuelve el siguiente valor de `counts`; cada
+ * $queryRaw que no es el lock devuelve el siguiente valor de `rows`.
+ */
+const fakeTx = (counts: number[], rows: unknown[][] = []): FakeTx => {
   const statements: string[] = [];
   const sql = (strings: TemplateStringsArray) => strings.join('?').replace(/\s+/g, ' ').trim();
   const tx = {
@@ -28,8 +34,9 @@ const fakeTx = (counts: number[]): FakeTx => {
       return counts.shift() ?? 0;
     },
     $queryRaw: async (strings: TemplateStringsArray) => {
-      statements.push(sql(strings));
-      return [{ locked: 1 }];
+      const statement = sql(strings);
+      statements.push(statement);
+      return /pg_advisory_xact_lock/.test(statement) ? [{ locked: 1 }] : (rows.shift() ?? []);
     },
   } as unknown as Tx;
   return { tx, statements };
@@ -45,7 +52,7 @@ test('a new event is claimed in processed_events and reported as applied', async
   const seen: unknown[] = [];
   const process = createEventProcessor(fakeDb(fake), async (_tx, event: { eventId: string }) => {
     seen.push(event);
-    return 2;
+    return { changed: 2, effects: [] };
   });
   const event = { eventId: randomUUID() };
 
@@ -62,7 +69,7 @@ test('an already processed eventId is a duplicate and is not applied again', asy
   let applied = false;
   const process = createEventProcessor(fakeDb(fake), async () => {
     applied = true;
-    return 1;
+    return { changed: 1, effects: [] };
   });
 
   assert.equal(await process({ eventId: randomUUID() }), 'duplicate');
@@ -70,7 +77,10 @@ test('an already processed eventId is a duplicate and is not applied again', asy
 });
 
 test('an event that changes no rows is reported as ignored', async () => {
-  const process = createEventProcessor(fakeDb(fakeTx([1])), async () => 0);
+  const process = createEventProcessor(fakeDb(fakeTx([1])), async () => ({
+    changed: 0,
+    effects: [],
+  }));
   assert.equal(await process({ eventId: randomUUID() }), 'ignored');
 });
 
@@ -122,7 +132,7 @@ const serversEvents: Array<[ServersEvent, RegExp]> = [
 for (const [event, statement] of serversEvents) {
   test(`${event.type} takes the per-server lock and runs its projection`, async () => {
     const fake = fakeTx([1, 1, 1]);
-    const changed = await projectServersEvent(fake.tx, event);
+    const { changed } = await projectServersEvent(fake.tx, event);
 
     assert.ok(changed > 0);
     assert.match(fake.statements[0] ?? '', /pg_advisory_xact_lock/);
@@ -132,7 +142,7 @@ for (const [event, statement] of serversEvents) {
 
 test('server.deleted adds up every row it changed', async () => {
   const fake = fakeTx([0, 3, 2]);
-  const changed = await projectServersEvent(fake.tx, {
+  const { changed } = await projectServersEvent(fake.tx, {
     eventId: randomUUID(),
     type: 'server.deleted',
     payload: { serverId, deletedAt: new Date() },
@@ -148,24 +158,201 @@ const messageCreated = (serverIdValue?: string | null): MessageCreatedEvent => (
   channelId: randomUUID(),
   messageId: randomUUID(),
   authorId: randomUUID(),
-  createdAt: new Date(),
+  createdAt: new Date('2026-09-30T12:00:00.000Z'),
   serverId: serverIdValue,
 });
 
-test('message.created updates the channel and the author read state', async () => {
-  const fake = fakeTx([1, 0]);
+/** La fila de channels que devolvería el RETURNING del upsert. */
+const channelRow = (
+  event: MessageCreatedEvent,
+  overrides: Partial<ChannelRow> = {},
+): ChannelRow => ({
+  serverId: serverId,
+  lastMessageId: event.messageId,
+  lastMessageAt: event.createdAt,
+  deletedAt: null,
+  ...overrides,
+});
 
-  assert.equal(await projectMessagingEvent(fake.tx, messageCreated()), 1);
+test('message.created updates the channel and the author read state', async () => {
+  const event = messageCreated();
+  const fake = fakeTx([0], [[channelRow(event, { serverId: null })]]);
+
+  assert.deepEqual(await projectMessagingEvent(fake.tx, event), { changed: 1, effects: [] });
   // Sin serverId no hay servidor que bloquear.
   assert.equal(fake.statements.length, 2);
-  assert.match(fake.statements[0] ?? '', /INSERT INTO channels AS c/);
+  assert.match(fake.statements[0] ?? '', /INSERT INTO channels AS c .* RETURNING/);
   assert.match(fake.statements[1] ?? '', /INSERT INTO read_states AS r .* GREATEST/);
 });
 
 test('message.created with serverId takes the per-server lock first', async () => {
-  const fake = fakeTx([0, 0]);
+  const fake = fakeTx([0]);
 
-  assert.equal(await projectMessagingEvent(fake.tx, messageCreated(serverId)), 0);
+  assert.deepEqual(await projectMessagingEvent(fake.tx, messageCreated(serverId)), {
+    changed: 0,
+    effects: [],
+  });
   assert.match(fake.statements[0] ?? '', /pg_advisory_xact_lock/);
   assert.equal(fake.statements.length, 3);
+});
+
+test('message.created that advances the channel yields channel.activity with the row serverId', async () => {
+  // El evento no trae serverId: se usa el que ya estaba guardado en la fila.
+  const event = messageCreated();
+  const fake = fakeTx([1], [[channelRow(event)]]);
+
+  assert.deepEqual(await projectMessagingEvent(fake.tx, event), {
+    changed: 2,
+    effects: [
+      {
+        type: 'channel.activity',
+        serverId,
+        channelId: event.channelId,
+        lastMessageId: event.messageId,
+        lastMessageAt: event.createdAt,
+        authorId: event.authorId,
+      },
+    ],
+  });
+});
+
+test('message.created yields no channel.activity when it does not advance the channel', async () => {
+  const event = messageCreated(serverId);
+  const cases: Array<[string, unknown[][]]> = [
+    ['older message (no row returned)', [[]]],
+    ['only server_id filled in', [[channelRow(event, { lastMessageId: randomUUID() })]]],
+    ['channel without server_id', [[channelRow(event, { serverId: null })]]],
+    ['deleted channel', [[channelRow(event, { deletedAt: new Date() })]]],
+  ];
+
+  for (const [name, rows] of cases) {
+    const { effects } = await projectMessagingEvent(fakeTx([1], rows).tx, event);
+    assert.deepEqual(effects, [], name);
+  }
+});
+
+const memberId = randomUUID();
+const membershipCases: Array<[ServersEvent, RealtimeEffect]> = [
+  [
+    {
+      eventId: randomUUID(),
+      type: 'membership.added',
+      payload: { serverId, userId: memberId, joinedAt: new Date() },
+    },
+    { type: 'membership.joined', userId: memberId, serverId },
+  ],
+  [
+    {
+      eventId: randomUUID(),
+      type: 'membership.revoked',
+      payload: { serverId, userId: memberId, revokedAt: new Date() },
+    },
+    { type: 'membership.left', userId: memberId, serverId },
+  ],
+  [
+    {
+      eventId: randomUUID(),
+      type: 'server.deleted',
+      payload: { serverId, deletedAt: new Date() },
+    },
+    { type: 'server.closed', serverId },
+  ],
+];
+
+for (const [event, effect] of membershipCases) {
+  test(`${event.type} yields ${effect.type} only when applied`, async () => {
+    assert.deepEqual((await projectServersEvent(fakeTx([1, 0, 0]).tx, event)).effects, [effect]);
+    assert.deepEqual((await projectServersEvent(fakeTx([0, 0, 0]).tx, event)).effects, []);
+  });
+}
+
+test('channel.deleted yields no realtime effect', async () => {
+  const { effects } = await projectServersEvent(fakeTx([1]).tx, {
+    eventId: randomUUID(),
+    type: 'channel.deleted',
+    payload: { serverId, channelId: randomUUID(), deletedAt: new Date() },
+  });
+  assert.deepEqual(effects, []);
+});
+
+const recordingNotifier = () => {
+  const published: RealtimeEffect[][] = [];
+  const notifier: RealtimeNotifier = {
+    publish: (effects) => published.push([...effects]),
+    channelRead: () => undefined,
+    allRead: () => undefined,
+  };
+  return { notifier, published };
+};
+
+const effect: RealtimeEffect = { type: 'server.closed', serverId };
+
+test('effects are published after the transaction resolves, only when applied', async () => {
+  const { notifier, published } = recordingNotifier();
+  let committed = false;
+  const db = {
+    $transaction: async <T>(fn: (tx: Tx) => Promise<T>) => {
+      const result = await fn(fakeTx([1]).tx);
+      assert.deepEqual(published, [], 'nothing is published inside the transaction');
+      committed = true;
+      return result;
+    },
+  } as unknown as TransactionalDb;
+  const process = createEventProcessor(
+    db,
+    async () => ({ changed: 1, effects: [effect] }),
+    notifier,
+  );
+
+  assert.equal(await process({ eventId: randomUUID() }), 'applied');
+  assert.ok(committed);
+  assert.deepEqual(published, [[effect]]);
+});
+
+test('duplicate and ignored events publish nothing', async () => {
+  const { notifier, published } = recordingNotifier();
+  const project = async () => ({ changed: 0, effects: [effect] });
+
+  assert.equal(
+    await createEventProcessor(fakeDb(fakeTx([0])), project, notifier)({ eventId: randomUUID() }),
+    'duplicate',
+  );
+  assert.equal(
+    await createEventProcessor(fakeDb(fakeTx([1])), project, notifier)({ eventId: randomUUID() }),
+    'ignored',
+  );
+  assert.deepEqual(published, []);
+});
+
+test('a failed transaction publishes nothing', async () => {
+  const { notifier, published } = recordingNotifier();
+  const db = {
+    $transaction: async () => {
+      throw new Error('could not serialize access');
+    },
+  } as unknown as TransactionalDb;
+  const process = createEventProcessor(
+    db,
+    async () => ({ changed: 1, effects: [effect] }),
+    notifier,
+  );
+
+  await assert.rejects(process({ eventId: randomUUID() }));
+  assert.deepEqual(published, []);
+});
+
+test('a failing emit does not change the outcome', async () => {
+  const { io } = fakeIo({ fail: true });
+  const { entries, logger } = spyLogger();
+  const process = createEventProcessor(
+    fakeDb(fakeTx([1])),
+    async () => ({ changed: 1, effects: [effect] }),
+    createRealtimeNotifier(io, logger),
+  );
+
+  assert.equal(await process({ eventId: randomUUID() }), 'applied');
+  assert.deepEqual(
+    entries.map(([level, context]) => [level, context.event]),
+    [['warn', 'server.closed']],
+  );
 });

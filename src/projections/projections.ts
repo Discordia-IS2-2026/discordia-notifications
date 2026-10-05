@@ -106,6 +106,24 @@ export const applyChannelDeleted = async (
   `;
 };
 
+/** Fila de channels tal como quedó después del upsert de message.created. */
+export interface ChannelRow {
+  serverId: string | null;
+  lastMessageId: string;
+  lastMessageAt: Date;
+  deletedAt: Date | null;
+}
+
+export interface MessageCreatedResult {
+  /** Filas cambiadas (canal + señalador del autor): 0 = evento tardío. */
+  changed: number;
+  /**
+   * El canal como quedó, solo si este evento avanzó su último mensaje. null si
+   * no lo avanzó (llegó tarde, o solo completó server_id).
+   */
+  advanced: ChannelRow | null;
+}
+
 /**
  * Avanza la última actividad del canal solo con un mensaje más nuevo, completa
  * server_id si todavía no se conocía, y avanza el señalador del autor (su
@@ -118,11 +136,13 @@ export const applyChannelDeleted = async (
 export const applyMessageCreated = async (
   tx: Tx,
   { channelId, messageId, authorId, createdAt, serverId }: MessageCreatedEvent,
-): Promise<number> => {
+): Promise<MessageCreatedResult> => {
   const knownServerId = serverId ?? null;
   if (knownServerId) await lockServer(tx, knownServerId);
 
-  const channelChanges = await tx.$executeRaw`
+  // RETURNING solo devuelve la fila si el upsert la tocó. Que el último mensaje
+  // sea el de este evento distingue "avanzó" de "solo completó server_id".
+  const channelRows = await tx.$queryRaw<ChannelRow[]>`
     INSERT INTO channels AS c (channel_id, server_id, last_message_id, last_message_at, deleted_at)
     VALUES (
       ${channelId}::uuid,
@@ -151,7 +171,19 @@ export const applyMessageCreated = async (
     WHERE c.last_message_at IS NULL
        OR EXCLUDED.last_message_at > c.last_message_at
        OR (c.server_id IS NULL AND EXCLUDED.server_id IS NOT NULL)
+    RETURNING
+      c.server_id::text AS "serverId",
+      c.last_message_id::text AS "lastMessageId",
+      c.last_message_at AS "lastMessageAt",
+      c.deleted_at AS "deletedAt"
   `;
+  const channel = channelRows[0];
+  const advanced =
+    channel &&
+    channel.lastMessageId.toLowerCase() === messageId.toLowerCase() &&
+    channel.lastMessageAt.getTime() === createdAt.getTime()
+      ? channel
+      : null;
 
   const readStateChanges = await tx.$executeRaw`
     INSERT INTO read_states AS r (user_id, channel_id, last_read_at)
@@ -161,5 +193,5 @@ export const applyMessageCreated = async (
     WHERE r.last_read_at < EXCLUDED.last_read_at
   `;
 
-  return channelChanges + readStateChanges;
+  return { changed: channelRows.length + readStateChanges, advanced };
 };

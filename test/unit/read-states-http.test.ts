@@ -10,9 +10,17 @@ import type {
   ReadStatesRepository,
   UnreadChannelRow,
 } from '../../src/read-states/read-states.repository.js';
+import { createRealtimeNotifier } from '../../src/realtime/notifier.js';
+import type { RealtimeNotifier } from '../../src/realtime/notifier.js';
+import { fakeIo, spyLogger } from '../helpers/fake-io.js';
 import { assertProblemDetails } from '../helpers/problem-details.js';
 
 type Call = [string, ...unknown[]];
+
+// Lo que "quedó guardado": distinto de lo pedido, como cuando el señalador ya
+// estaba más adelante. El evento tiene que llevar este valor, no el del request.
+const storedReadAt = new Date('2026-09-30T13:00:00.000Z');
+const storedReadAllAt = new Date('2026-09-30T14:00:00.000Z');
 
 const fakeRepository = (rows: UnreadChannelRow[] = []) => {
   const calls: Call[] = [];
@@ -23,18 +31,25 @@ const fakeRepository = (rows: UnreadChannelRow[] = []) => {
     },
     ack: async (userId, channelId, readAt) => {
       calls.push(['ack', userId, channelId, readAt.toISOString()]);
+      return storedReadAt;
     },
     ackAll: async (userId) => {
       calls.push(['ackAll', userId]);
+      return storedReadAllAt;
     },
   };
   return { repository, calls };
 };
 
-const start = async (t: test.TestContext, repository: ReadStatesRepository) => {
+const start = async (
+  t: test.TestContext,
+  repository: ReadStatesRepository,
+  realtime?: RealtimeNotifier,
+) => {
   const app: http.Server = createApp({
     readiness: async () => ({ ready: true, checks: {} }),
     readStates: repository,
+    realtime,
   });
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
@@ -227,6 +242,72 @@ test('POST /read-states/ack-all marks everything as read for the user', async (t
 
   assert.equal(response.status, 204);
   assert.deepEqual(calls, [['ackAll', userId]]);
+});
+
+test('ack and ack-all emit read_state.updated with the stored value to the user room', async (t) => {
+  const { repository } = fakeRepository();
+  const { io, calls } = fakeIo();
+  const base = await start(t, repository, createRealtimeNotifier(io, spyLogger().logger));
+
+  const upper = channelId.toUpperCase();
+  const ack = await fetch(
+    `${base}/read-states/${upper}/ack`,
+    ackRequest({ lastMessageId: timeuuid }),
+  );
+  assert.equal(ack.status, 204);
+  const ackAll = await fetch(`${base}/read-states/ack-all`, {
+    method: 'POST',
+    headers: { 'x-user-id': userId },
+  });
+  assert.equal(ackAll.status, 204);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${userId}`,
+      'read_state.updated',
+      { channelId, lastReadAt: storedReadAt.toISOString() },
+    ],
+    ['emit', `user:${userId}`, 'read_state.updated', { readAllAt: storedReadAllAt.toISOString() }],
+  ]);
+});
+
+test('rejected acks emit nothing', async (t) => {
+  const { repository } = fakeRepository();
+  const { io, calls } = fakeIo();
+  const base = await start(t, repository, createRealtimeNotifier(io, spyLogger().logger));
+
+  await fetch(`${base}/read-states/${channelId}/ack`, ackRequest({ lastMessageId: 'nope' }));
+  await fetch(`${base}/read-states/ack-all`, { method: 'POST' });
+
+  assert.deepEqual(calls, []);
+});
+
+test('a failing emit does not change the 204', async (t) => {
+  const { repository, calls } = fakeRepository();
+  const { io } = fakeIo({ fail: true });
+  const { entries, logger } = spyLogger();
+  const base = await start(t, repository, createRealtimeNotifier(io, logger));
+
+  const ack = await fetch(
+    `${base}/read-states/${channelId}/ack`,
+    ackRequest({ lastMessageId: timeuuid }),
+  );
+  const ackAll = await fetch(`${base}/read-states/ack-all`, {
+    method: 'POST',
+    headers: { 'x-user-id': userId },
+  });
+
+  assert.equal(ack.status, 204);
+  assert.equal(ackAll.status, 204);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(
+    entries.map(([level, context]) => [level, context.event]),
+    [
+      ['warn', 'read_state.updated'],
+      ['warn', 'read_state.updated'],
+    ],
+  );
 });
 
 test('read-states routes only accept their own method', async (t) => {

@@ -60,7 +60,7 @@ export const openapi = {
         operationId: 'ackChannel',
         summary: 'Marcar un canal como leído hasta un mensaje',
         description:
-          'Mueve el señalador del canal hasta el timestamp embebido en lastMessageId (timeuuid de discordia-messaging), no hasta el reloj del cliente. Un timestamp futuro se recorta a la hora actual. El señalador nunca retrocede: un ack con un mensaje más viejo que el ya guardado no cambia nada. No verifica membresía: solo modifica el señalador del propio usuario.',
+          'Mueve el señalador del canal hasta el timestamp embebido en lastMessageId (timeuuid de discordia-messaging), no hasta el reloj del cliente. Un timestamp futuro se recorta a la hora actual. El señalador nunca retrocede: un ack con un mensaje más viejo que el ya guardado no cambia nada. No verifica membresía: solo modifica el señalador del propio usuario. Después del 204 emite `read_state.updated` `{ channelId, lastReadAt }` (valor guardado) a los sockets del usuario (docs/contracts/socket-events.md).',
         security: [{ UserId: [] }],
         parameters: [channelIdParameter],
         requestBody: {
@@ -91,7 +91,7 @@ export const openapi = {
         operationId: 'ackAllChannels',
         summary: 'Marcar todos los canales como leídos',
         description:
-          'Registra "leído todo" hasta la hora actual para todos los servidores del usuario. Los mensajes posteriores vuelven a contar como sin leer. No requiere cuerpo.',
+          'Registra "leído todo" hasta la hora actual para todos los servidores del usuario. Los mensajes posteriores vuelven a contar como sin leer. No requiere cuerpo. Después del 204 emite `read_state.updated` `{ readAllAt }` (valor guardado) a los sockets del usuario.',
         security: [{ UserId: [] }],
         responses: {
           '204': { description: 'Todo marcado como leído' },

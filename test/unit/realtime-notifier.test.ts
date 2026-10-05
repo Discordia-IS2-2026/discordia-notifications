@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { createRealtimeNotifier, noopNotifier } from '../../src/realtime/notifier.js';
+import { fakeIo, spyLogger } from '../helpers/fake-io.js';
+
+const userId = randomUUID();
+const serverId = randomUUID();
+const channelId = randomUUID();
+const lastMessageAt = new Date('2026-09-30T12:00:00.000Z');
+
+test('channel.activity goes to the server room, without message content', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+  const authorId = randomUUID();
+  const lastMessageId = '6c3a1b40-9e7a-11f0-8de9-0242ac120002';
+
+  createRealtimeNotifier(io, logger).publish([
+    { type: 'channel.activity', serverId, channelId, lastMessageId, lastMessageAt, authorId },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `server:${serverId}`,
+      'channel.activity',
+      {
+        serverId,
+        channelId,
+        lastMessageId,
+        lastMessageAt: '2026-09-30T12:00:00.000Z',
+        authorId,
+      },
+    ],
+  ]);
+});
+
+test('membership effects join and leave the server room through the user room', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+
+  createRealtimeNotifier(io, logger).publish([
+    { type: 'membership.joined', userId, serverId },
+    { type: 'membership.left', userId, serverId },
+    { type: 'server.closed', serverId },
+  ]);
+
+  assert.deepEqual(calls, [
+    ['socketsJoin', `user:${userId}`, `server:${serverId}`],
+    ['socketsLeave', `user:${userId}`, `server:${serverId}`],
+    ['socketsLeave', `server:${serverId}`, `server:${serverId}`],
+  ]);
+});
+
+test('read_state.updated goes to the user room with the stored value', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+  const notifier = createRealtimeNotifier(io, logger);
+
+  notifier.channelRead(userId, channelId, new Date('2026-09-30T12:34:56.789Z'));
+  notifier.allRead(userId, new Date('2026-09-30T13:00:00.000Z'));
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${userId}`,
+      'read_state.updated',
+      { channelId, lastReadAt: '2026-09-30T12:34:56.789Z' },
+    ],
+    ['emit', `user:${userId}`, 'read_state.updated', { readAllAt: '2026-09-30T13:00:00.000Z' }],
+  ]);
+});
+
+test('a failing emit is logged as warn with ids only and never throws', () => {
+  const { io } = fakeIo({ fail: true });
+  const { entries, logger } = spyLogger();
+  const notifier = createRealtimeNotifier(io, logger);
+
+  notifier.publish([
+    {
+      type: 'channel.activity',
+      serverId,
+      channelId,
+      lastMessageId: randomUUID(),
+      lastMessageAt,
+      authorId: userId,
+    },
+    { type: 'membership.joined', userId, serverId },
+  ]);
+  notifier.channelRead(userId, channelId, lastMessageAt);
+  notifier.allRead(userId, lastMessageAt);
+
+  assert.deepEqual(
+    entries.map(([level, context]) => [level, context.event]),
+    [
+      ['warn', 'channel.activity'],
+      ['warn', 'membership.joined'],
+      ['warn', 'read_state.updated'],
+      ['warn', 'read_state.updated'],
+    ],
+  );
+  const allowed = new Set(['err', 'event', 'userId', 'serverId', 'channelId']);
+  for (const [, context] of entries) {
+    for (const key of Object.keys(context)) assert.ok(allowed.has(key), key);
+  }
+});
+
+test('the noop notifier accepts every call', () => {
+  noopNotifier.publish([{ type: 'server.closed', serverId }]);
+  noopNotifier.channelRead(userId, channelId, lastMessageAt);
+  noopNotifier.allRead(userId, lastMessageAt);
+});
