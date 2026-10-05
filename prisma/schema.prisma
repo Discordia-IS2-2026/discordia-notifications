@@ -65,3 +65,12 @@ model ReadState {
   @@id([userId, channelId])
   @@map("read_states")
 }
+
+/// Preferencias por usuario. read_all_at: "marcar todo como leído"; entra en el
+/// GREATEST del señalador junto con read_states.last_read_at y joined_at.
+model UserSetting {
+  userId    String    @id @map("user_id") @db.Uuid
+  readAllAt DateTime? @map("read_all_at") @db.Timestamptz(6)
+
+  @@map("user_settings")
+}

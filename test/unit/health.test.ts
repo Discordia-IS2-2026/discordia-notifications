@@ -10,6 +10,7 @@ import { sendJson } from '../../src/http/json.js';
 import { withHttpHandling } from '../../src/http/request-handler.js';
 import { loggerFor } from '../../src/logging/logger.js';
 import { assertProblemDetails } from '../helpers/problem-details.js';
+import { unusedReadStates } from '../helpers/read-states.js';
 
 const logger = loggerFor('test');
 
@@ -29,6 +30,7 @@ test('GET /livez answers without consulting any dependency', async (t) => {
       readinessCalls++;
       return { ready: false, checks: { postgres: 'unavailable' } };
     },
+    readStates: unusedReadStates,
   });
   const baseUrl = await listen(app);
   t.after(() => close(app));
@@ -51,7 +53,7 @@ test('GET /readyz reports 200 when every dependency is ok', async (t) => {
     { postgres: async () => undefined, rabbitmq: async () => undefined, redis: async () => 'PONG' },
     logger,
   );
-  const app = createApp({ readiness });
+  const app = createApp({ readiness, readStates: unusedReadStates });
   const baseUrl = await listen(app);
   t.after(() => close(app));
 
@@ -81,7 +83,7 @@ test('GET /readyz reports 503 and names the failing dependency', async (t) => {
     },
     logger,
   );
-  const app = createApp({ readiness });
+  const app = createApp({ readiness, readStates: unusedReadStates });
   const baseUrl = await listen(app);
   t.after(() => close(app));
 
@@ -123,7 +125,10 @@ test('readiness probe with no checks is ready', async () => {
 });
 
 test('unknown routes answer 404 Problem Details', async (t) => {
-  const app = createApp({ readiness: async () => ({ ready: true, checks: {} }) });
+  const app = createApp({
+    readiness: async () => ({ ready: true, checks: {} }),
+    readStates: unusedReadStates,
+  });
   const baseUrl = await listen(app);
   t.after(() => close(app));
 

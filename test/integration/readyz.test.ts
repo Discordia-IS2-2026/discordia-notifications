@@ -14,6 +14,7 @@ import { disconnectPrisma, prisma } from '../../src/infra/database/prisma.js';
 import { RabbitMQConnection } from '../../src/infra/rabbitmq/connection.js';
 import { closeRedisClients, getRedisPubClient, initRedisClients } from '../../src/infra/redis.js';
 import { loggerFor } from '../../src/logging/logger.js';
+import { unusedReadStates } from '../helpers/read-states.js';
 
 // Requiere PostgreSQL (con migraciones aplicadas), RabbitMQ y Redis reales,
 // configurados por DATABASE_URL, RABBITMQ_URL y REDIS_URL (.env o CI).
@@ -48,6 +49,7 @@ test('/readyz against real PostgreSQL, RabbitMQ and Redis', async (t) => {
         dependencyChecks({ prisma, rabbitmq, redis: getRedisPubClient() }),
         logger,
       ),
+      readStates: unusedReadStates,
     });
     const baseUrl = await serve(app);
     st.after(() => close(app));
@@ -94,6 +96,7 @@ test('/readyz against real PostgreSQL, RabbitMQ and Redis', async (t) => {
     for (const { deps, checks } of cases) {
       const app = createApp({
         readiness: createReadinessProbe(dependencyChecks(deps), logger, 3000),
+        readStates: unusedReadStates,
       });
       const baseUrl = await serve(app);
       try {

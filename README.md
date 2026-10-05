@@ -4,8 +4,9 @@ Responsabilidad: Notificaciones in-app y push a partir de eventos de RabbitMQ, n
 
 **Estado:** consume eventos de `discordia-servers` y `discordia-messaging` y mantiene en
 PostgreSQL la proyección para calcular los "no leídos": membresías, última actividad por
-canal y señaladores de lectura. Expone `/livez`, `/readyz` y un Socket.IO autenticado.
-Todavía no hay API REST ni eventos por Socket.IO.
+canal y señaladores de lectura. Expone la API REST de read-states (`/read-states`),
+`/livez`, `/readyz`, la documentación OpenAPI (`/docs`) y un Socket.IO autenticado.
+Todavía no emite eventos por Socket.IO.
 
 **Stack:** Node.js 24 · TypeScript (ESM) · PostgreSQL + Prisma 7 · RabbitMQ (amqplib) ·
 Socket.IO + Redis adapter · pino.
@@ -68,6 +69,45 @@ curl -i http://localhost:4040/readyz   # 200 {"status":"ready","checks":{...}}
 `/readyz` responde `503 {"status":"not ready","checks":{"redis":"unavailable",...}}`
 indicando qué dependencia falla. `/livez` nunca consulta dependencias.
 
+## API REST: read-states
+
+Contrato completo en `GET /openapi.json` y Swagger UI en `http://localhost:4040/docs`
+(`src/docs/openapi.ts`).
+
+- **Identidad:** header `x-user-id` (UUID), que inyecta `discordia-gateway` desde el JWT
+  (mismo criterio que `discordia-servers`). Si falta o es inválido, responde 401. `/livez`,
+  `/readyz`, `/openapi.json` y `/docs` no lo requieren.
+- **Errores:** Problem Details (`application/problem+json`).
+
+| Endpoint                           | Qué hace                                                                                                                                                 |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /read-states`                 | Canales sin leer del usuario, agrupados por servidor: `{ "servers": [{ "serverId", "channels": [{ "channelId", "lastMessageId", "lastMessageAt" }] }] }` |
+| `POST /read-states/:channelId/ack` | Body `{ "lastMessageId": "<timeuuid>" }`. Mueve el señalador del canal hasta el timestamp del timeuuid (recortado a `now()`). Nunca retrocede. 204       |
+| `POST /read-states/ack-all`        | Marca todo como leído hasta `now()`. 204                                                                                                                 |
+
+Un canal está **sin leer** si
+`last_message_at > GREATEST(last_read_at, read_all_at, joined_at)`, con cada NULL como
+`-infinity`. Entrar a un servidor cuenta como estar "al día" y tu propio mensaje avanza tu
+señalador. Solo cuentan los servidores con membresía abierta y no borrados, y los canales
+no borrados con `server_id` y actividad conocidos.
+
+```bash
+USER_ID=6f1f6a4e-9a55-4a8e-9f55-4f5b8a3f0c11     # cualquier UUID (en producción, el del JWT)
+CHANNEL_ID=<uuid de un canal>
+MESSAGE_ID=<timeuuid del último mensaje visto>   # lastMessageId de GET /read-states
+
+curl -s http://localhost:4040/read-states -H "x-user-id: $USER_ID"
+
+curl -i -X POST "http://localhost:4040/read-states/$CHANNEL_ID/ack" \
+  -H "x-user-id: $USER_ID" -H 'content-type: application/json' \
+  -d "{\"lastMessageId\":\"$MESSAGE_ID\"}"
+
+curl -i -X POST http://localhost:4040/read-states/ack-all -H "x-user-id: $USER_ID"
+```
+
+> El gateway todavía no rutea `/read-states` a este servicio: por ahora, probar directo
+> contra el puerto 4040.
+
 ## Socket.IO
 
 - Path: `/notifications/socket.io` (distinto del de messaging, que usa `/socket.io`).
@@ -117,10 +157,12 @@ const socket = io('http://localhost:4040', {
 | `server_memberships` | Membresías por usuario y servidor. `left_at` NULL = miembro activo; `occurred_at` = timestamp del último evento aplicado |
 | `deleted_servers`    | Servidores borrados: un `membership.added` tardío no los revive                                                          |
 | `channels`           | Último mensaje por canal (`last_message_id`/`last_message_at`), `server_id` (cuando se conoce) y lápida `deleted_at`     |
-| `read_states`        | Hasta cuándo leyó cada usuario cada canal (`last_read_at`)                                                               |
+| `read_states`        | Hasta cuándo leyó cada usuario cada canal (`last_read_at`): lo mueven los acks y los mensajes propios                    |
+| `user_settings`      | Preferencias por usuario; hoy solo `read_all_at` ("marcar todo como leído")                                              |
 
-Un canal tiene no leídos para un usuario cuando `channels.last_message_at >
-read_states.last_read_at`, o cuando no hay fila en `read_states`. Los eventos pueden
+Un canal tiene no leídos para un usuario cuando
+`channels.last_message_at > GREATEST(read_states.last_read_at, user_settings.read_all_at,
+server_memberships.joined_at)` (ver [API REST](#api-rest-read-states)). Los eventos pueden
 llegar duplicados y fuera de orden: cada regla compara timestamps de dominio y nunca
 retrocede.
 
@@ -143,19 +185,19 @@ La configuración falla al arrancar si falta una variable requerida
 
 ## Comandos
 
-| Comando                                                       | Qué hace                                                                                                 |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `npm run dev`                                                 | Servidor con recarga (`tsx watch`)                                                                       |
-| `npm run build` / `npm start`                                 | Compila a `dist/` y lo ejecuta                                                                           |
-| `npm test`                                                    | Tests unitarios (sin dependencias externas)                                                              |
-| `npm run test:coverage`                                       | Unitarios con gate de 70% (líneas, branches, funciones)                                                  |
-| `npm run test:integration`                                    | `/readyz`, proyecciones y consumidores contra PostgreSQL (migrado), RabbitMQ y Redis reales (usa `.env`) |
-| `npm run lint` / `npm run typecheck` / `npm run format:check` | Chequeos estáticos                                                                                       |
-| `npm run check`                                               | Formato + lint + typecheck + coverage + build                                                            |
-| `npm run db:ensure`                                           | Crea la base de `DATABASE_URL` si no existe                                                              |
-| `npm run prisma:generate`                                     | Genera el cliente en `src/generated/prisma`                                                              |
-| `npm run prisma:migrate`                                      | Crea una migración nueva (desarrollo)                                                                    |
-| `npm run prisma:deploy`                                       | Aplica las migraciones pendientes                                                                        |
+| Comando                                                       | Qué hace                                                                                                                     |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                                                 | Servidor con recarga (`tsx watch`)                                                                                           |
+| `npm run build` / `npm start`                                 | Compila a `dist/` y lo ejecuta                                                                                               |
+| `npm test`                                                    | Tests unitarios (sin dependencias externas)                                                                                  |
+| `npm run test:coverage`                                       | Unitarios con gate de 70% (líneas, branches, funciones)                                                                      |
+| `npm run test:integration`                                    | `/readyz`, proyecciones, consumidores y API de read-states contra PostgreSQL (migrado), RabbitMQ y Redis reales (usa `.env`) |
+| `npm run lint` / `npm run typecheck` / `npm run format:check` | Chequeos estáticos                                                                                                           |
+| `npm run check`                                               | Formato + lint + typecheck + coverage + build                                                                                |
+| `npm run db:ensure`                                           | Crea la base de `DATABASE_URL` si no existe                                                                                  |
+| `npm run prisma:generate`                                     | Genera el cliente en `src/generated/prisma`                                                                                  |
+| `npm run prisma:migrate`                                      | Crea una migración nueva (desarrollo)                                                                                        |
+| `npm run prisma:deploy`                                       | Aplica las migraciones pendientes                                                                                            |
 
 ## CI
 
@@ -163,9 +205,10 @@ La configuración falla al arrancar si falta una variable requerida
 
 - **Static checks:** Prisma validate, formato, lint, typecheck y build.
 - **Unit tests:** unitarios con el gate del 70%.
-- **Integración:** `/readyz`, las reglas de cada evento y los consumidores (evento
-  válido en la base, inválido en la DLQ) contra service containers de PostgreSQL 17,
-  RabbitMQ 4 y Redis 7, después de aplicar todas las migraciones sobre una base limpia.
+- **Integración:** `/readyz`, las reglas de cada evento, los consumidores (evento válido
+  en la base, inválido en la DLQ) y la API de read-states contra service containers de
+  PostgreSQL 17, RabbitMQ 4 y Redis 7, después de aplicar todas las migraciones sobre una
+  base limpia.
 
 Para que el CI bloquee el merge hay que marcarlo como check obligatorio en la branch
 protection de GitHub.

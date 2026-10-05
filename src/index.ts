@@ -15,6 +15,7 @@ import {
   initRedisClients,
 } from './infra/redis.js';
 import { loggerFor } from './logging/logger.js';
+import { createReadStatesRepository } from './read-states/read-states.repository.js';
 import { createRevocationCheck } from './realtime/revocation.js';
 import { ADAPTER_KEY, createSocketServer } from './realtime/socket-server.js';
 
@@ -50,7 +51,7 @@ const main = async (): Promise<void> => {
     dependencyChecks({ prisma, rabbitmq, redis: getRedisPubClient() }),
     loggerFor('readiness'),
   );
-  const server = createApp({ readiness });
+  const server = createApp({ readiness, readStates: createReadStatesRepository(prisma) });
   const io = createSocketServer(server, {
     jwtSecret: config.jwtSecret,
     isTokenRevoked: createRevocationCheck(getRedisPubClient(), loggerFor('revocation')),
