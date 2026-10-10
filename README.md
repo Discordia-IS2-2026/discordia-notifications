@@ -14,41 +14,49 @@ Socket.IO + Redis adapter · pino.
 
 ## Setup local
 
-### Requisitos
+Hay tres formas de levantarlo, según lo que necesites.
 
-- Node 24 (`nvm use`, ver `.nvmrc`).
-- Docker, con la infraestructura compartida de `discordia-infra` levantada.
+### A. Proyecto completo (lo normal)
 
-### 1. Infraestructura compartida (PostgreSQL, RabbitMQ, Redis)
+Notifications ya está incluido en el compose de `discordia-infra`: se levanta junto con
+el resto de los servicios, sin pasos extra.
 
 ```bash
 cd ../discordia-infra
-docker compose up -d postgres rabbitmq redis
-```
-
-Este servicio usa esas instancias: su propia base `discordia_notifications` en el
-PostgreSQL compartido, los exchanges `discordia.messaging` y `discordia.servers`, y
-Redis para la revocación de tokens y el adapter de Socket.IO.
-
-> Si `postgres` no arranca porque el puerto 5432 está ocupado, hay un PostgreSQL del
-> sistema corriendo en el host: `sudo systemctl stop postgresql`.
-
-### 2a. Correr el servicio con Docker (contra la red de infra)
-
-```bash
-cp .env.example .env        # completar JWT_SECRET con el valor de discordia-infra/.env
 docker compose up -d --build
 ```
 
 - `notifications-migrate` crea la base `discordia_notifications` si no existe y aplica
-  las migraciones (`prisma migrate deploy`). Reutiliza el stage `build` del Dockerfile.
-- `notifications` arranca cuando el migrate termina bien, en `http://localhost:4040`.
-- Se conectan a la red externa `discordia-infra_default` (configurable con
-  `INFRA_NETWORK`) y usan los hosts `postgres`, `rabbitmq` y `redis` de infra.
-- `JWT_SECRET` es obligatorio para **cualquier** comando de este compose (también
-  `ps`, `logs` o `down`): se toma del entorno o del `.env` de este repo.
+  las migraciones antes de que arranque `notifications`.
+- `JWT_SECRET` sale del `.env` de infra, el mismo que usan gateway, users, messaging y
+  servers.
+- El gateway lo alcanza como `notifications:4040` (REST `/read-states` y el socket
+  `/notifications/socket.io`).
 
-### 2b. Correr el servicio en el host (desarrollo)
+> Si `postgres` no arranca porque el puerto 5432 está ocupado, hay un PostgreSQL del
+> sistema corriendo en el host: `sudo systemctl stop postgresql`.
+
+### B. Solo este servicio, en Docker (desarrollo aislado)
+
+El `docker-compose.yml` de este repo levanta notifications con sus propias dependencias
+(PostgreSQL, RabbitMQ y Redis), sin el resto del proyecto.
+
+```bash
+cp .env.example .env        # completar JWT_SECRET
+docker compose up -d --build
+```
+
+- **No lo levantes junto con infra:** usan los mismos puertos (5432, 5672, 6379, 4040).
+- `JWT_SECRET` es obligatorio para **cualquier** comando de este compose (también `ps`,
+  `logs` o `down`): se toma del entorno o del `.env` de este repo.
+- Sin messaging ni servers no llegan eventos: sirve para probar la API, el socket y los
+  consumidores publicando a mano en RabbitMQ (`http://localhost:15672`).
+
+### C. Este servicio en el host (desarrollo con hot reload)
+
+Necesita PostgreSQL, RabbitMQ y Redis en `localhost`: los de infra
+(`docker compose up -d postgres rabbitmq redis` en `../discordia-infra`) o los del
+compose de este repo (`docker compose up -d postgres rabbitmq redis`).
 
 ```bash
 nvm use
@@ -59,6 +67,9 @@ npm run prisma:generate
 npm run prisma:deploy
 npm run dev
 ```
+
+> Corriendo en el host, el gateway (que está en Docker) **no** lo alcanza: el socket del
+> front no conecta. Para probar con la web, usá la opción A.
 
 ### 3. Verificar
 
@@ -106,8 +117,8 @@ curl -i -X POST "http://localhost:4040/read-states/$CHANNEL_ID/ack" \
 curl -i -X POST http://localhost:4040/read-states/ack-all -H "x-user-id: $USER_ID"
 ```
 
-> El gateway todavía no rutea `/read-states` a este servicio: por ahora, probar directo
-> contra el puerto 4040.
+> Con el proyecto completo levantado, el gateway rutea `/read-states` a este servicio
+> (inyecta `x-user-id` desde el JWT). Los ejemplos van directo al puerto 4040.
 
 ## Socket.IO
 
@@ -144,8 +155,9 @@ socket.on('channel.activity', (event) => console.log('activity', event));
 socket.on('read_state.updated', (event) => console.log('read', event));
 ```
 
-> El gateway todavía no rutea este socket: hoy manda todos los upgrades a messaging.
-> Mientras tanto, conectarse directo al puerto 4040.
+> A través del gateway (`http://localhost:3000`), el token tiene que ir **también en la
+> URL** (`query: { token }`): el gateway autentica el upgrade leyendo `?token=` (un
+> navegador no puede mandar headers en un WebSocket) y lo quita antes de reenviarlo.
 
 ## RabbitMQ
 
