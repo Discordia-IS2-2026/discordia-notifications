@@ -12,11 +12,19 @@ export interface UnreadChannelRow {
 export interface ReadStatesRepository {
   /** Canales sin leer del usuario, ordenados por servidor y actividad (más reciente primero). */
   listUnread(userId: string): Promise<UnreadChannelRow[]>;
-  /** Avanza el señalador del canal a min(readAt, now()); nunca retrocede. */
-  ack(userId: string, channelId: string, readAt: Date): Promise<void>;
-  /** Marca todo como leído hasta now(); nunca retrocede. */
-  ackAll(userId: string): Promise<void>;
+  /**
+   * Avanza el señalador del canal a min(readAt, now()); nunca retrocede.
+   * Devuelve el last_read_at efectivo que quedó guardado.
+   */
+  ack(userId: string, channelId: string, readAt: Date): Promise<Date>;
+  /** Marca todo como leído hasta now(); nunca retrocede. Devuelve el read_all_at guardado. */
+  ackAll(userId: string): Promise<Date>;
 }
+
+const requireRow = <T>(row: T | undefined): T => {
+  if (!row) throw new Error('upsert returned no row');
+  return row;
+};
 
 /**
  * SQL directo (como src/projections/projections.ts): Prisma no expresa el
@@ -56,22 +64,27 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
     `,
 
   ack: async (userId, channelId, readAt) => {
-    await db.$executeRaw`
+    // Sin WHERE en el DO UPDATE: RETURNING siempre devuelve la fila.
+    const [row] = await db.$queryRaw<Array<{ lastReadAt: Date }>>`
       INSERT INTO read_states AS r (user_id, channel_id, last_read_at)
       VALUES (${userId}::uuid, ${channelId}::uuid, LEAST(${readAt}::timestamptz, now()))
       ON CONFLICT (user_id, channel_id) DO UPDATE SET
         last_read_at = GREATEST(r.last_read_at, EXCLUDED.last_read_at)
+      RETURNING r.last_read_at AS "lastReadAt"
     `;
+    return requireRow(row).lastReadAt;
   },
 
   ackAll: async (userId) => {
     // GREATEST ignora NULL: con read_all_at NULL queda now().
-    await db.$executeRaw`
+    const [row] = await db.$queryRaw<Array<{ readAllAt: Date }>>`
       INSERT INTO user_settings AS s (user_id, read_all_at)
       VALUES (${userId}::uuid, now())
       ON CONFLICT (user_id) DO UPDATE SET
         read_all_at = GREATEST(s.read_all_at, EXCLUDED.read_all_at)
+      RETURNING s.read_all_at AS "readAllAt"
     `;
+    return requireRow(row).readAllAt;
   },
 });
 

@@ -3,7 +3,8 @@
 Este servicio mantiene una proyección local (membresías, canales y señaladores de
 lectura) para calcular los "no leídos": compara la última actividad de cada canal
 (`channels.last_message_at`) con hasta cuándo leyó cada usuario
-(`read_states.last_read_at`). No publica eventos.
+(`read_states.last_read_at`). No publica eventos en RabbitMQ. Los efectos de tiempo real
+(rooms y `channel.activity`) están en [`socket-events.md`](socket-events.md).
 
 ## Colas
 

@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import { parseServersEvent } from '../events/parse.js';
 import type { ServersEvent } from '../events/schemas.js';
 import type { ChannelSetup } from '../infra/rabbitmq/connection.js';
+import type { RealtimeNotifier } from '../realtime/notifier.js';
 import { createEventConsumer } from './event-consumer.js';
 import type { RetryPolicy } from './event-consumer.js';
 import { createEventProcessor, projectServersEvent } from './event-processor.js';
@@ -22,6 +23,8 @@ export interface ServersConsumerOptions {
   /** Exchange de discordia-servers (RABBITMQ_SERVERS_EXCHANGE). */
   exchange: string;
   logger: Logger;
+  /** Emisiones de Socket.IO después del commit; sin él, no emite. */
+  realtime?: RealtimeNotifier;
   /** Solo para tests: una cola propia para no competir con el servicio corriendo. */
   queue?: string;
   retry?: RetryPolicy;
@@ -32,6 +35,7 @@ export const serversConsumer = ({
   db,
   exchange,
   logger,
+  realtime,
   queue = SERVERS_QUEUE,
   retry,
 }: ServersConsumerOptions): ChannelSetup =>
@@ -40,7 +44,7 @@ export const serversConsumer = ({
     exchange,
     routingKeys: SERVERS_ROUTING_KEYS,
     parse: parseServersEvent,
-    process: createEventProcessor(db, projectServersEvent),
+    process: createEventProcessor(db, projectServersEvent, realtime),
     logger,
     retry,
   });

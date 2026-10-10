@@ -16,6 +16,8 @@ import {
 } from './infra/redis.js';
 import { loggerFor } from './logging/logger.js';
 import { createReadStatesRepository } from './read-states/read-states.repository.js';
+import { createServerMembershipLookup } from './realtime/memberships.js';
+import { createRealtimeNotifier } from './realtime/notifier.js';
 import { createRevocationCheck } from './realtime/revocation.js';
 import { ADAPTER_KEY, createSocketServer } from './realtime/socket-server.js';
 
@@ -28,6 +30,18 @@ const main = async (): Promise<void> => {
   // reconecta solo en segundo plano; PostgreSQL conecta en la primera query.
   await initRedisClients();
 
+  // Socket.IO se crea antes que todo lo que emite y se adjunta al http.Server
+  // al final. Con el redis-adapter, emits y socketsJoin/Leave alcanzan a los
+  // sockets de todas las instancias.
+  const io = createSocketServer({
+    jwtSecret: config.jwtSecret,
+    isTokenRevoked: createRevocationCheck(getRedisPubClient(), loggerFor('revocation')),
+    listServerIds: createServerMembershipLookup(prisma),
+    logger: loggerFor('ws'),
+    adapter: createAdapter(getRedisPubClient(), getRedisSubClient(), { key: ADAPTER_KEY }),
+  });
+  const realtime = createRealtimeNotifier(io, loggerFor('realtime'));
+
   // Consumidores registrados antes de start(): se aplican en cada (re)conexión.
   // El prefetch (10) lo fija RabbitMQConnection sobre el channel compartido.
   const rabbitmq = new RabbitMQConnection(config.rabbitmq.url, loggerFor('rabbitmq'));
@@ -36,6 +50,7 @@ const main = async (): Promise<void> => {
       db: prisma,
       exchange: config.rabbitmq.serversExchange,
       logger: loggerFor('servers-consumer'),
+      realtime,
     }),
   );
   await rabbitmq.addSetup(
@@ -43,6 +58,7 @@ const main = async (): Promise<void> => {
       db: prisma,
       exchange: config.rabbitmq.messagingExchange,
       logger: loggerFor('messaging-consumer'),
+      realtime,
     }),
   );
   await rabbitmq.start();
@@ -51,13 +67,12 @@ const main = async (): Promise<void> => {
     dependencyChecks({ prisma, rabbitmq, redis: getRedisPubClient() }),
     loggerFor('readiness'),
   );
-  const server = createApp({ readiness, readStates: createReadStatesRepository(prisma) });
-  const io = createSocketServer(server, {
-    jwtSecret: config.jwtSecret,
-    isTokenRevoked: createRevocationCheck(getRedisPubClient(), loggerFor('revocation')),
-    logger: loggerFor('ws'),
-    adapter: createAdapter(getRedisPubClient(), getRedisSubClient(), { key: ADAPTER_KEY }),
+  const server = createApp({
+    readiness,
+    readStates: createReadStatesRepository(prisma),
+    realtime,
   });
+  io.attach(server);
 
   server.listen(config.port, () => {
     logger.info(

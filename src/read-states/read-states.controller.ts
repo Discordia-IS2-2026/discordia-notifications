@@ -3,6 +3,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { BadRequestError, MethodNotAllowedError } from '../http/errors.js';
 import { getUserId, isUuid } from '../http/identity.js';
 import { readJson, sendJson } from '../http/json.js';
+import { noopNotifier } from '../realtime/notifier.js';
+import type { RealtimeNotifier } from '../realtime/notifier.js';
 import { parseAckReadState } from './ack-read-state.dto.js';
 import { groupUnreadByServer } from './read-states.repository.js';
 import type { ReadStatesRepository } from './read-states.repository.js';
@@ -17,7 +19,11 @@ const sendNoContent = (res: ServerResponse): void => {
  * parámetros de ruta, identidad y recién después el body.
  */
 export class ReadStatesController {
-  constructor(private readonly repository: ReadStatesRepository) {}
+  constructor(
+    private readonly repository: ReadStatesRepository,
+    /** read_state.updated a las otras pestañas y dispositivos del usuario. No tira. */
+    private readonly realtime: RealtimeNotifier = noopNotifier,
+  ) {}
 
   async list(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== 'GET') throw new MethodNotAllowedError(['GET']);
@@ -37,14 +43,17 @@ export class ReadStatesController {
     if (!isUuid(channelId)) throw new BadRequestError('channelId must be a UUID');
     const userId = getUserId(req.headers);
     const { readAt } = parseAckReadState(await readJson(req));
-    await this.repository.ack(userId, channelId, readAt);
+    const lastReadAt = await this.repository.ack(userId, channelId, readAt);
     sendNoContent(res);
+    // Ya commiteado (sentencia única): el emit va después y no afecta el 204.
+    this.realtime.channelRead(userId, channelId.toLowerCase(), lastReadAt);
   }
 
   async ackAll(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== 'POST') throw new MethodNotAllowedError(['POST']);
     const userId = getUserId(req.headers);
-    await this.repository.ackAll(userId);
+    const readAllAt = await this.repository.ackAll(userId);
     sendNoContent(res);
+    this.realtime.allRead(userId, readAllAt);
   }
 }

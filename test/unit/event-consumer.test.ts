@@ -19,6 +19,10 @@ import {
 import { parseMessagingEvent } from '../../src/events/parse.js';
 import type { MessageCreatedEvent } from '../../src/events/schemas.js';
 import type { TransactionalDb } from '../../src/consumers/event-processor.js';
+import { createEventProcessor } from '../../src/consumers/event-processor.js';
+import type { Tx } from '../../src/projections/projections.js';
+import { createRealtimeNotifier } from '../../src/realtime/notifier.js';
+import { fakeIo } from '../helpers/fake-io.js';
 
 type Call = [string, ...unknown[]];
 
@@ -332,4 +336,43 @@ test('servers and messaging consumers bind their own queues to the expected rout
       .map(([, , , key]) => key);
     assert.deepEqual(bindings, [...keys]);
   }
+});
+
+test('a failing realtime emit after the commit still acks the delivery', async () => {
+  const { channel, calls } = fakeChannel();
+  const { entries, logger } = spyLogger();
+  const { io } = fakeIo({ fail: true });
+  const db = {
+    $transaction: async <T>(fn: (tx: Tx) => Promise<T>) =>
+      fn({ $executeRaw: async () => 1 } as unknown as Tx),
+  } as unknown as TransactionalDb;
+  const process = createEventProcessor<MessageCreatedEvent>(
+    db,
+    async (_tx, event) => ({
+      changed: 1,
+      effects: [
+        {
+          type: 'channel.activity',
+          serverId: randomUUID(),
+          channelId: event.channelId,
+          lastMessageId: event.messageId,
+          lastMessageAt: event.createdAt,
+          authorId: event.authorId,
+        },
+      ],
+    }),
+    createRealtimeNotifier(io, logger),
+  );
+  const msg = delivery(validMessage());
+
+  await handleDelivery(channel, msg, definition(process, logger));
+
+  assert.deepEqual(calls, [['ack', msg]]);
+  assert.deepEqual(
+    entries.map(([level, context]) => [level, context.event ?? context.type]),
+    [
+      ['warn', 'channel.activity'],
+      ['info', 'message.created'],
+    ],
+  );
 });

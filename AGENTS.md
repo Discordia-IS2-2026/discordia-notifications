@@ -18,7 +18,9 @@ src/
   infra/database/prisma.ts PrismaClient con @prisma/adapter-pg
   infra/rabbitmq/          connection.ts (reconexión + setups) y topology.ts (cola + DLQ)
   infra/redis.ts           clientes pub/sub (revocación + redis-adapter)
-  realtime/                Socket.IO: auth del handshake, revocación, rooms
+  realtime/                Socket.IO: socket-server.ts (auth del handshake + rooms al
+                           conectar), memberships.ts (servidores del usuario),
+                           notifier.ts (emits y rooms en caliente), revocation.ts, rooms.ts
   events/                  schemas zod (schemas.ts) y parseo por routing key (parse.ts)
   projections/             SQL de cada regla (upserts condicionales, lock por servidor)
   consumers/               event-consumer.ts (ack/DLQ/reintentos), event-processor.ts
@@ -73,7 +75,17 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
   - El path es `/notifications/socket.io`.
   - El adapter usa la key `discordia-notifications`, para no cruzarse con messaging en el
     mismo Redis.
-  - Para emitirle a un usuario: `io.to(userRoom(userId))`.
+  - Rooms: `user:{userId}` y `server:{serverId}` (`userRoom`/`serverRoom` en
+    `src/realtime/rooms.ts`).
+  - Todo emit o cambio de rooms pasa por `RealtimeNotifier` (`src/realtime/notifier.ts`),
+    que se inyecta (`createApp({ realtime })`, `serversConsumer({ realtime })`, …). En
+    los tests se usa un `io` falso (`test/helpers/fake-io.ts`) o `noopNotifier`.
+  - Siempre después del commit y solo si el evento se aplicó. Las proyecciones devuelven
+    `{ changed, effects }` y `createEventProcessor` publica los `effects` cuando
+    `$transaction` ya resolvió.
+  - El notifier nunca tira: un fallo va a `warn` y no afecta el ack ni el HTTP.
+  - Logs: solo tipo de evento e ids. Nunca el contenido de un mensaje.
+  - Evento nuevo: documentarlo en `docs/contracts/socket-events.md` en el mismo cambio.
 - Tests: `node:test` + `tsx`. Gate de cobertura del 70% (líneas, branches y funciones)
   en `npm run test:coverage`. Inyectar dependencias en lugar de usar módulos globales
   para poder testear sin infraestructura.
