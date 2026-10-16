@@ -76,6 +76,32 @@ veces tiene que dar el mismo resultado.
 El autor también lo recibe. El backend ya avanzó su señalador, así que el cliente no
 debería marcarle el canal como no leído si `authorId` es el usuario actual.
 
+### `mention.received`
+
+- **Room:** `user:{userId}`. Le llega a **todos** los sockets del usuario mencionado
+  (pestañas y dispositivos).
+- **Cuándo:** después del commit de un `message.created` cuyas `mentions` incluyen al
+  usuario y no es el autor (la auto-mención no notifica). Solo si la fila en `mentions`
+  se insertó (evento aplicado).
+- **Qué es:** el **aviso** de la notificación destacada. El resaltado del mensaje en el
+  canal ya lo resuelve el cliente con el evento `message.created` de
+  `discordia-messaging` (que lleva `mentions`); este evento solo avisa "te mencionaron".
+- **Datos:** ids, nunca contenido.
+
+```json
+{
+  "serverId": "uuid",
+  "channelId": "uuid",
+  "messageId": "timeuuid",
+  "authorId": "uuid"
+}
+```
+
+- Entrega **at-most-once**, igual que `channel.activity`: no hay buffer para sockets
+  desconectados. El respaldo es la fila persistida en `mentions` (ver
+  [ADR 0001](../adr/ADR-0001-menciones-persistidas.md)): al reconectar, el cliente
+  reconcilia contra el futuro endpoint del centro de notificaciones.
+
 ### `read_state.updated`
 
 - **Room:** `user:{userId}`. Le llega a **todos** los sockets del usuario, incluido el
