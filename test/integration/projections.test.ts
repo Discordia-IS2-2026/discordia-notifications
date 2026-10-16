@@ -62,6 +62,7 @@ const messageCreated = (
   messageId: randomUUID(),
   authorId: randomUUID(),
   createdAt,
+  mentions: [],
   ...overrides,
 });
 
@@ -88,6 +89,9 @@ const fixture = () => {
     await prisma.deletedServer.deleteMany({ where: { serverId: { in: ids.servers } } });
     await prisma.channel.deleteMany({ where: { channelId: { in: ids.channels } } });
     await prisma.readState.deleteMany({ where: { channelId: { in: ids.channels } } });
+    await prisma.mention.deleteMany({
+      where: { OR: [{ userId: { in: ids.users } }, { channelId: { in: ids.channels } }] },
+    });
   };
   return { server, channel, user, cleanup };
 };
@@ -306,6 +310,68 @@ test('projections against PostgreSQL', async (t) => {
     await trackMessaging(messageCreated(channelId, at(30)));
     assert.equal((await readState())?.lastReadAt.toISOString(), at(15).toISOString());
   });
+
+  await t.test('mentions persist one row per mentioned user, excluding the author', async (st) => {
+    const f = fixture();
+    st.after(f.cleanup);
+    const channelId = f.channel();
+    const authorId = f.user();
+    const mentioned1 = f.user();
+    const mentioned2 = f.user();
+    const event = messageCreated(channelId, at(1), {
+      authorId,
+      serverId: f.server(),
+      mentions: [mentioned1, mentioned2, mentioned1, authorId],
+    });
+
+    assert.equal(await trackMessaging(event), 'applied');
+
+    const rows = await prisma.mention.findMany({ where: { messageId: event.messageId } });
+    assert.deepEqual(rows.map((row) => row.userId).sort(), [mentioned1, mentioned2].sort());
+    for (const row of rows) {
+      assert.equal(row.channelId, channelId);
+      assert.equal(row.authorId, authorId);
+      assert.equal(row.createdAt.toISOString(), at(1).toISOString());
+      assert.equal(row.readAt, null);
+    }
+  });
+
+  await t.test('a re-delivered message.created does not duplicate mentions', async (st) => {
+    const f = fixture();
+    st.after(f.cleanup);
+    const channelId = f.channel();
+    const mentioned = f.user();
+    const event = messageCreated(channelId, at(1), {
+      serverId: f.server(),
+      mentions: [mentioned],
+    });
+
+    assert.equal(await trackMessaging(event), 'applied');
+    assert.equal(await trackMessaging(event), 'duplicate');
+
+    assert.equal(await prisma.mention.count({ where: { messageId: event.messageId } }), 1);
+  });
+
+  await t.test(
+    'mentions persist even when the message does not advance the channel',
+    async (st) => {
+      const f = fixture();
+      st.after(f.cleanup);
+      const channelId = f.channel();
+      const mentioned = f.user();
+      const serverId = f.server();
+
+      await trackMessaging(messageCreated(channelId, at(10), { serverId }));
+      const older = messageCreated(channelId, at(5), { serverId, mentions: [mentioned] });
+      assert.equal(await trackMessaging(older), 'applied');
+
+      assert.equal(await prisma.mention.count({ where: { messageId: older.messageId } }), 1);
+      assert.equal(
+        (await channelRow(channelId))?.lastMessageAt?.toISOString(),
+        at(10).toISOString(),
+      );
+    },
+  );
 
   await t.test('serverId is filled in when it arrives and never overwritten', async (st) => {
     const f = fixture();

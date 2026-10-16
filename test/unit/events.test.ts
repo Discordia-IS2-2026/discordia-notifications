@@ -188,8 +188,26 @@ test('parses a flat message.created and drops content and unused fields', () => 
     messageId,
     authorId: userId,
     createdAt: new Date('2026-09-30T12:34:56.789Z'),
+    mentions: [],
   });
   assert.equal('content' in result.event, false);
+});
+
+test('message.created keeps mentions as a structured list and drops content', () => {
+  const mentioned = randomUUID();
+  const body = messageCreated({ mentions: [mentioned, mentioned] });
+
+  const result = parseMessagingEvent('message.created', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event.mentions, [mentioned, mentioned]);
+  assert.equal('content' in result.event, false);
+});
+
+test('message.created defaults mentions to [] when messaging does not send it', () => {
+  const result = parseMessagingEvent('message.created', json(messageCreated()));
+  assert.equal(result.ok && result.event.mentions.length, 0);
 });
 
 test('message.created accepts an optional serverId', () => {
@@ -208,6 +226,8 @@ const invalidMessagingCases: Array<[string, Record<string, unknown>, RegExp]> = 
   ['messageId that is not a uuid', { messageId: '123' }, /messageId: invalid_format/],
   ['authorId as a number', { authorId: 7 }, /authorId: invalid_type/],
   ['createdAt that is not ISO 8601', { createdAt: 'yesterday' }, /createdAt: invalid_format/],
+  ['mentions with a non-uuid', { mentions: ['nope'] }, /mentions\.0: invalid_format/],
+  ['mentions that is not an array', { mentions: 'nope' }, /mentions: invalid_type/],
   ['wrong type', { type: 'message.deleted' }, /type: invalid_value/],
 ];
 

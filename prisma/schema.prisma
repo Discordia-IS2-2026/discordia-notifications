@@ -74,3 +74,23 @@ model UserSetting {
 
   @@map("user_settings")
 }
+
+/// Notificación por mención: una fila por usuario mencionado en un message.created
+/// (`mentions` ya validado por messaging). Idempotente por (user_id, message_id).
+/// Es el respaldo persistido del aviso `mention.received` y el seam del futuro
+/// centro de notificaciones/push: read_at queda NULL hasta que exista esa API.
+/// server_id es nullable porque message.created lo trae opcional (en la práctica
+/// las menciones solo llegan con serverId: sin él, messaging no puede validarlas).
+model Mention {
+  userId    String    @map("user_id") @db.Uuid
+  messageId String    @map("message_id") @db.Uuid
+  serverId  String?   @map("server_id") @db.Uuid
+  channelId String    @map("channel_id") @db.Uuid
+  authorId  String    @map("author_id") @db.Uuid
+  createdAt DateTime  @map("created_at") @db.Timestamptz(6)
+  readAt    DateTime? @map("read_at") @db.Timestamptz(6)
+
+  @@id([userId, messageId])
+  @@index([userId, createdAt])
+  @@map("mentions")
+}

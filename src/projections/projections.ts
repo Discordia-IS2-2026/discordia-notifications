@@ -115,19 +115,49 @@ export interface ChannelRow {
 }
 
 export interface MessageCreatedResult {
-  /** Filas cambiadas (canal + señalador del autor): 0 = evento tardío. */
+  /** Filas cambiadas (canal + señalador del autor + menciones): 0 = evento tardío. */
   changed: number;
   /**
    * El canal como quedó, solo si este evento avanzó su último mensaje. null si
    * no lo avanzó (llegó tarde, o solo completó server_id).
    */
   advanced: ChannelRow | null;
+  /** Usuarios a los que se les insertó una fila en mentions (efecto mention.received). */
+  mentioned: string[];
 }
 
 /**
+ * Persiste una fila en `mentions` por usuario mencionado (una notificación por
+ * usuario), idempotente por `(user_id, message_id)`. Excluye al autor (la
+ * auto-mención no notifica) y deduplica. Devuelve los ids que efectivamente se
+ * insertaron: en una reentrega (eventId ya procesado) la proyección ni se llama.
+ *
+ * `string_to_array` + `unnest` evitan mandar un array como parámetro (el driver
+ * envía texto): solo se pasan escalares con cast explícito.
+ */
+const applyMentions = async (
+  tx: Tx,
+  { messageId, channelId, authorId, createdAt, mentions }: MessageCreatedEvent,
+  serverId: string | null,
+): Promise<string[]> => {
+  const recipients = [...new Set(mentions)].filter((userId) => userId !== authorId);
+  if (recipients.length === 0) return [];
+
+  const rows = await tx.$queryRaw<Array<{ userId: string }>>`
+    INSERT INTO mentions (user_id, message_id, server_id, channel_id, author_id, created_at)
+    SELECT recipient::uuid, ${messageId}::uuid, ${serverId}::uuid, ${channelId}::uuid,
+           ${authorId}::uuid, ${createdAt}::timestamptz
+    FROM unnest(string_to_array(${recipients.join(',')}, ',')) AS recipients(recipient)
+    ON CONFLICT (user_id, message_id) DO NOTHING
+    RETURNING user_id::text AS "userId"
+  `;
+  return rows.map((row) => row.userId);
+};
+
+/**
  * Avanza la última actividad del canal solo con un mensaje más nuevo, completa
- * server_id si todavía no se conocía, y avanza el señalador del autor (su
- * propio mensaje no le deja el canal como no leído).
+ * server_id si todavía no se conocía, avanza el señalador del autor (su propio
+ * mensaje no le deja el canal como no leído) y persiste las menciones.
  *
  * Si el server_id resultante corresponde a un servidor ya borrado, el canal
  * nace (o queda) borrado: server.deleted solo pudo marcar los canales que ya
@@ -135,8 +165,9 @@ export interface MessageCreatedResult {
  */
 export const applyMessageCreated = async (
   tx: Tx,
-  { channelId, messageId, authorId, createdAt, serverId }: MessageCreatedEvent,
+  event: MessageCreatedEvent,
 ): Promise<MessageCreatedResult> => {
+  const { channelId, messageId, authorId, createdAt, serverId } = event;
   const knownServerId = serverId ?? null;
   if (knownServerId) await lockServer(tx, knownServerId);
 
@@ -193,5 +224,11 @@ export const applyMessageCreated = async (
     WHERE r.last_read_at < EXCLUDED.last_read_at
   `;
 
-  return { changed: channelRows.length + readStateChanges, advanced };
+  const mentioned = await applyMentions(tx, event, knownServerId);
+
+  return {
+    changed: channelRows.length + readStateChanges + mentioned.length,
+    advanced,
+    mentioned,
+  };
 };

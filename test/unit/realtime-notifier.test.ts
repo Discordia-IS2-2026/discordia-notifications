@@ -35,6 +35,27 @@ test('channel.activity goes to the server room, without message content', () => 
   ]);
 });
 
+test('mention.received goes to the mentioned user room with ids only', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+  const mentionedId = randomUUID();
+  const authorId = randomUUID();
+  const messageId = '6c3a1b40-9e7a-11f0-8de9-0242ac120002';
+
+  createRealtimeNotifier(io, logger).publish([
+    { type: 'mention.received', userId: mentionedId, serverId, channelId, messageId, authorId },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${mentionedId}`,
+      'mention.received',
+      { serverId, channelId, messageId, authorId },
+    ],
+  ]);
+});
+
 test('membership effects join and leave the server room through the user room', () => {
   const { io, calls } = fakeIo();
   const { logger } = spyLogger();

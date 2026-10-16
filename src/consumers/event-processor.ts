@@ -100,23 +100,39 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
  * channel.activity solo si el evento avanzó el último mensaje del canal, con el
  * server_id que quedó en la fila (del evento o ya guardado). Sin server_id o
  * con el canal borrado no hay a quién avisar. Nunca lleva el contenido.
+ *
+ * mention.received, uno por usuario al que se le insertó la fila en `mentions`.
+ * Con menciones el evento siempre trae serverId (messaging no puede validarlas
+ * sin servidor), así que alcanza con el del evento si el canal no avanzó.
  */
 export const projectMessagingEvent: Projection<MessageCreatedEvent> = async (tx, event) => {
-  const { changed, advanced } = await applyMessageCreated(tx, event);
-  if (!advanced || advanced.serverId === null || advanced.deletedAt !== null) {
-    return { changed, effects: [] };
+  const { changed, advanced, mentioned } = await applyMessageCreated(tx, event);
+  const effects: RealtimeEffect[] = [];
+
+  if (advanced && advanced.serverId !== null && advanced.deletedAt === null) {
+    effects.push({
+      type: 'channel.activity',
+      serverId: advanced.serverId,
+      channelId: event.channelId,
+      lastMessageId: advanced.lastMessageId,
+      lastMessageAt: advanced.lastMessageAt,
+      authorId: event.authorId,
+    });
   }
-  return {
-    changed,
-    effects: [
-      {
-        type: 'channel.activity',
-        serverId: advanced.serverId,
+
+  const serverId = advanced?.serverId ?? event.serverId ?? null;
+  if (serverId !== null) {
+    for (const userId of mentioned) {
+      effects.push({
+        type: 'mention.received',
+        userId,
+        serverId,
         channelId: event.channelId,
-        lastMessageId: advanced.lastMessageId,
-        lastMessageAt: advanced.lastMessageAt,
+        messageId: event.messageId,
         authorId: event.authorId,
-      },
-    ],
-  };
+      });
+    }
+  }
+
+  return { changed, effects };
 };

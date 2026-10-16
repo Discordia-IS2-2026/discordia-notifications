@@ -6,6 +6,7 @@ import { serverRoom, userRoom } from './rooms.js';
 // Contrato de cada evento: docs/contracts/socket-events.md.
 
 export const CHANNEL_ACTIVITY = 'channel.activity';
+export const MENTION_RECEIVED = 'mention.received';
 export const READ_STATE_UPDATED = 'read_state.updated';
 
 export interface ChannelActivity {
@@ -21,7 +22,15 @@ export type RealtimeEffect =
   | ({ type: 'channel.activity' } & ChannelActivity)
   | { type: 'membership.joined'; userId: string; serverId: string }
   | { type: 'membership.left'; userId: string; serverId: string }
-  | { type: 'server.closed'; serverId: string };
+  | { type: 'server.closed'; serverId: string }
+  | {
+      type: 'mention.received';
+      userId: string;
+      serverId: string;
+      channelId: string;
+      messageId: string;
+      authorId: string;
+    };
 
 /**
  * Emisiones y cambios de rooms. Ningún método tira: un fallo se loguea en warn
@@ -77,6 +86,18 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         const room = serverRoom(effect.serverId);
         attempt(effect.type, { serverId: effect.serverId }, () => {
           io.in(room).socketsLeave(room);
+        });
+        return;
+      }
+      case 'mention.received': {
+        const { userId, serverId, channelId, messageId, authorId } = effect;
+        attempt(effect.type, { userId, serverId, channelId }, () => {
+          io.to(userRoom(userId)).emit(MENTION_RECEIVED, {
+            serverId,
+            channelId,
+            messageId,
+            authorId,
+          });
         });
         return;
       }
