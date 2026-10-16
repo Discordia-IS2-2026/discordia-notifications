@@ -84,6 +84,26 @@ test('servers events read business data from payload, never from the root copy',
   });
 });
 
+// reason se valida como string libre: un motivo nuevo de servers no debe mandar el evento a la DLQ.
+for (const reason of ['BANNED', 'SOME_FUTURE_REASON', undefined]) {
+  test(`membership.revoked keeps reason ${String(reason)} without rejecting the event`, () => {
+    const payload: Record<string, unknown> = {
+      ...validServersEvents['membership.revoked'],
+      reason,
+    };
+    if (reason === undefined) delete payload.reason;
+
+    const result = parseServersEvent(
+      'membership.revoked',
+      json(serversMessage('membership.revoked', payload)),
+    );
+
+    assert.equal(result.ok, true);
+    if (!result.ok || result.event.type !== 'membership.revoked') return;
+    assert.equal(result.event.payload.reason, reason);
+  });
+}
+
 test('servers events without the payload envelope are rejected', () => {
   const { payload, ...flat } = serversMessage(
     'channel.deleted',

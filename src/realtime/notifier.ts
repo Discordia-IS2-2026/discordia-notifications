@@ -7,6 +7,9 @@ import { serverRoom, userRoom } from './rooms.js';
 
 export const CHANNEL_ACTIVITY = 'channel.activity';
 export const READ_STATE_UPDATED = 'read_state.updated';
+export const MEMBERSHIP_REVOKED = 'membership.revoked';
+export const MEMBER_REMOVED = 'member.removed';
+export const MEMBER_ADDED = 'member.added';
 
 export interface ChannelActivity {
   serverId: string;
@@ -20,7 +23,7 @@ export interface ChannelActivity {
 export type RealtimeEffect =
   | ({ type: 'channel.activity' } & ChannelActivity)
   | { type: 'membership.joined'; userId: string; serverId: string }
-  | { type: 'membership.left'; userId: string; serverId: string }
+  | { type: 'membership.left'; userId: string; serverId: string; reason: string; revokedAt: Date }
   | { type: 'server.closed'; serverId: string };
 
 /**
@@ -63,16 +66,39 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         });
         return;
       }
-      case 'membership.joined':
-        attempt(effect.type, { userId: effect.userId, serverId: effect.serverId }, () => {
-          io.in(userRoom(effect.userId)).socketsJoin(serverRoom(effect.serverId));
+      case 'membership.joined': {
+        const { userId, serverId } = effect;
+
+        // Antes del socketsJoin: le llega a los miembros que ya estaban, no al nuevo.
+        attempt(MEMBER_ADDED, { userId, serverId }, () => {
+          io.to(serverRoom(serverId)).emit(MEMBER_ADDED, { serverId, userId });
+        });
+
+        attempt(effect.type, { userId, serverId }, () => {
+          io.in(userRoom(userId)).socketsJoin(serverRoom(serverId));
         });
         return;
-      case 'membership.left':
-        attempt(effect.type, { userId: effect.userId, serverId: effect.serverId }, () => {
-          io.in(userRoom(effect.userId)).socketsLeave(serverRoom(effect.serverId));
+      }
+      case 'membership.left': {
+        const { userId, serverId, reason, revokedAt } = effect;
+
+        attempt(MEMBER_REMOVED, { userId, serverId }, () => {
+          io.to(serverRoom(serverId)).emit(MEMBER_REMOVED, { serverId, userId, reason });
+        });
+
+        attempt(MEMBERSHIP_REVOKED, { userId, serverId }, () => {
+          io.to(userRoom(userId)).emit(MEMBERSHIP_REVOKED, {
+            serverId,
+            reason,
+            revokedAt: revokedAt.toISOString(),
+          });
+        });
+
+        attempt(effect.type, { userId, serverId }, () => {
+          io.in(userRoom(userId)).socketsLeave(serverRoom(serverId));
         });
         return;
+      }
       case 'server.closed': {
         const room = serverRoom(effect.serverId);
         attempt(effect.type, { serverId: effect.serverId }, () => {

@@ -79,11 +79,13 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
       });
     }
     case 'membership.revoked': {
-      const { userId, serverId } = event.payload;
+      const { userId, serverId, reason, revokedAt } = event.payload;
       return membershipEffects(await applyMembershipRevoked(tx, event), {
         type: 'membership.left',
         userId,
         serverId,
+        reason: reason ?? 'LEFT',
+        revokedAt,
       });
     }
     case 'server.deleted':
