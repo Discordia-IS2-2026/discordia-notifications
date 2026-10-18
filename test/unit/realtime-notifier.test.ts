@@ -59,18 +59,76 @@ test('mention.received goes to the mentioned user room with ids only', () => {
 test('membership effects join and leave the server room through the user room', () => {
   const { io, calls } = fakeIo();
   const { logger } = spyLogger();
+  const revokedAt = new Date('2026-09-30T12:00:00.000Z');
 
   createRealtimeNotifier(io, logger).publish([
     { type: 'membership.joined', userId, serverId },
-    { type: 'membership.left', userId, serverId },
+    { type: 'membership.left', userId, serverId, reason: 'BANNED', revokedAt },
     { type: 'server.closed', serverId },
   ]);
 
+  // member.added sale ANTES del socketsJoin: solo lo reciben los que ya estaban.
+  // member.removed y membership.revoked salen ANTES del socketsLeave: así el
+  // propio usuario también recibe member.removed por la room del servidor.
   assert.deepEqual(calls, [
+    ['emit', `server:${serverId}`, 'member.added', { serverId, userId }],
     ['socketsJoin', `user:${userId}`, `server:${serverId}`],
+    ['emit', `server:${serverId}`, 'member.removed', { serverId, userId, reason: 'BANNED' }],
+    [
+      'emit',
+      `user:${userId}`,
+      'membership.revoked',
+      { serverId, reason: 'BANNED', revokedAt: '2026-09-30T12:00:00.000Z' },
+    ],
     ['socketsLeave', `user:${userId}`, `server:${serverId}`],
     ['socketsLeave', `server:${serverId}`, `server:${serverId}`],
   ]);
+});
+
+test('a failing membership emit still removes the sockets from the server room', () => {
+  const { io, calls } = fakeIo();
+  const { entries, logger } = spyLogger();
+  const failingIo = {
+    ...io,
+    to: (room: string) => ({
+      emit: () => {
+        throw new Error(`redis adapter unavailable for ${room}`);
+      },
+    }),
+  } as unknown as typeof io;
+
+  createRealtimeNotifier(failingIo, logger).publish([
+    { type: 'membership.left', userId, serverId, reason: 'LEFT', revokedAt: lastMessageAt },
+  ]);
+
+  assert.deepEqual(calls, [['socketsLeave', `user:${userId}`, `server:${serverId}`]]);
+  assert.deepEqual(
+    entries.filter(([level]) => level === 'warn').map(([, context]) => context.event),
+    ['member.removed', 'membership.revoked'],
+  );
+});
+
+test('a failing member.added emit still joins the sockets to the server room', () => {
+  const { io, calls } = fakeIo();
+  const { entries, logger } = spyLogger();
+  const failingIo = {
+    ...io,
+    to: (room: string) => ({
+      emit: () => {
+        throw new Error(`redis adapter unavailable for ${room}`);
+      },
+    }),
+  } as unknown as typeof io;
+
+  createRealtimeNotifier(failingIo, logger).publish([
+    { type: 'membership.joined', userId, serverId },
+  ]);
+
+  assert.deepEqual(calls, [['socketsJoin', `user:${userId}`, `server:${serverId}`]]);
+  assert.deepEqual(
+    entries.filter(([level]) => level === 'warn').map(([, context]) => context.event),
+    ['member.added'],
+  );
 });
 
 test('read_state.updated goes to the user room with the stored value', () => {
@@ -115,6 +173,7 @@ test('a failing emit is logged as warn with ids only and never throws', () => {
     entries.map(([level, context]) => [level, context.event]),
     [
       ['warn', 'channel.activity'],
+      ['warn', 'member.added'],
       ['warn', 'membership.joined'],
       ['warn', 'read_state.updated'],
       ['warn', 'read_state.updated'],

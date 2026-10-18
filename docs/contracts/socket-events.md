@@ -35,7 +35,8 @@ Errores de handshake (`connect_error`, `error.message`):
   `GET /read-states`.
 - **En caliente:** siempre después del commit y solo si el evento se aplicó (no si fue
   duplicado o llegó tarde).
-  - `membership.added`: los sockets del usuario entran a `server:{serverId}`.
+  - `membership.added`: se emite `member.added` a `server:{serverId}` y después los
+    sockets del usuario entran a esa room.
   - `membership.revoked`: los sockets del usuario salen de `server:{serverId}`.
   - `server.deleted`: todos los sockets salen de `server:{serverId}`.
 - **Varias instancias:** las rooms y los emits pasan por el redis-adapter (key
@@ -124,6 +125,19 @@ Después de un ack-all:
 ```
 
 El cliente distingue los dos por la presencia de `channelId` o de `readAllAt`.
+
+### `member.added`
+
+- **Room:** `server:{serverId}`. Se emite **antes** de que los sockets del nuevo
+  miembro entren a la room, así que le llega a los que ya estaban y no al nuevo.
+- **Cuándo:** después del commit de un `membership.added` que se aplicó (no si fue
+  duplicado o llegó tarde). Incluye al dueño al crear el servidor, cuando la room
+  todavía está vacía.
+- **Uso:** el cliente vuelve a pedir el listado de miembros del servidor.
+
+```json
+{ "serverId": "uuid", "userId": "uuid" }
+```
 
 ## Garantías
 

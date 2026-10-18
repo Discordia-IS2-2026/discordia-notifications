@@ -307,6 +307,7 @@ test('mention.received is emitted even when the message does not advance the cha
 });
 
 const memberId = randomUUID();
+const revokedAt = new Date('2026-09-30T11:00:00.000Z');
 const membershipCases: Array<[ServersEvent, RealtimeEffect]> = [
   [
     {
@@ -320,9 +321,18 @@ const membershipCases: Array<[ServersEvent, RealtimeEffect]> = [
     {
       eventId: randomUUID(),
       type: 'membership.revoked',
-      payload: { serverId, userId: memberId, revokedAt: new Date() },
+      payload: { serverId, userId: memberId, revokedAt, reason: 'BANNED' },
     },
-    { type: 'membership.left', userId: memberId, serverId },
+    { type: 'membership.left', userId: memberId, serverId, reason: 'BANNED', revokedAt },
+  ],
+  [
+    {
+      eventId: randomUUID(),
+      type: 'membership.revoked',
+      payload: { serverId, userId: memberId, revokedAt },
+    },
+    // Eventos sin reason: se tratan como abandono.
+    { type: 'membership.left', userId: memberId, serverId, reason: 'LEFT', revokedAt },
   ],
   [
     {

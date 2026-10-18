@@ -32,7 +32,7 @@ export const membershipAddedSchema = serversEnvelope(
 
 export const membershipRevokedSchema = serversEnvelope(
   'membership.revoked',
-  z.object({ serverId: id, userId: id, revokedAt: timestamp }),
+  z.object({ serverId: id, userId: id, revokedAt: timestamp, reason: z.string().optional() }),
 );
 
 export const serverDeletedSchema = serversEnvelope(
