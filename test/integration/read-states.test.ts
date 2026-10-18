@@ -12,6 +12,7 @@ import {
 import type { MessageCreatedEvent, ServersEvent } from '../../src/events/schemas.js';
 import { disconnectPrisma, prisma } from '../../src/infra/database/prisma.js';
 import { createReadStatesRepository } from '../../src/read-states/read-states.repository.js';
+import type { RealtimeNotifier } from '../../src/realtime/notifier.js';
 import { timeuuidFor } from '../helpers/timeuuid.js';
 import { assertProblemDetails } from '../helpers/problem-details.js';
 
@@ -28,7 +29,12 @@ const at = (minute: number): Date => new Date(Date.UTC(2026, 8, 1, 12, minute));
 interface UnreadResponse {
   servers: Array<{
     serverId: string;
-    channels: Array<{ channelId: string; lastMessageId: string; lastMessageAt: string }>;
+    channels: Array<{
+      channelId: string;
+      lastMessageId: string;
+      lastMessageAt: string;
+      mentionCount: number;
+    }>;
   }>;
 }
 
@@ -86,6 +92,7 @@ test('read-states API against PostgreSQL', async (t) => {
     serverId: string | null,
     createdAt: Date,
     authorId: string = randomUUID(),
+    mentions: string[] = [],
   ): Promise<string> => {
     const event: MessageCreatedEvent = {
       eventId: randomUUID(),
@@ -94,6 +101,7 @@ test('read-states API against PostgreSQL', async (t) => {
       messageId: timeuuidFor(createdAt),
       authorId,
       createdAt,
+      mentions,
       serverId,
     };
     created.events.push(event.eventId);
@@ -101,9 +109,23 @@ test('read-states API against PostgreSQL', async (t) => {
     return event.messageId;
   };
 
+  // read_state.updated real (con el mentionCount calculado contra PostgreSQL).
+  const readStateEvents: Array<{ userId: string; payload: Record<string, unknown> }> = [];
+  const realtime: RealtimeNotifier = {
+    publish: () => undefined,
+    channelRead: (userId, channelId, lastReadAt, mentionCount) =>
+      readStateEvents.push({
+        userId,
+        payload: { channelId, lastReadAt: lastReadAt.toISOString(), mentionCount },
+      }),
+    allRead: (userId, readAllAt) =>
+      readStateEvents.push({ userId, payload: { readAllAt: readAllAt.toISOString() } }),
+  };
+
   const app = createApp({
     readiness: async () => ({ ready: true, checks: {} }),
     readStates: createReadStatesRepository(prisma),
+    realtime,
   });
   app.listen(0, '127.0.0.1');
   await once(app, 'listening');
@@ -119,6 +141,9 @@ test('read-states API against PostgreSQL', async (t) => {
     await prisma.serverMembership.deleteMany({ where: { serverId: { in: created.servers } } });
     await prisma.deletedServer.deleteMany({ where: { serverId: { in: created.servers } } });
     await prisma.channel.deleteMany({ where: { channelId: { in: created.channels } } });
+    await prisma.mention.deleteMany({
+      where: { OR: [{ userId: { in: created.users } }, { channelId: { in: created.channels } }] },
+    });
     await prisma.processedEvent.deleteMany({ where: { eventId: { in: created.events } } });
     await disconnectPrisma();
   });
@@ -157,7 +182,12 @@ test('read-states API against PostgreSQL', async (t) => {
         {
           serverId: server,
           channels: [
-            { channelId: channel, lastMessageId: messageId, lastMessageAt: at(5).toISOString() },
+            {
+              channelId: channel,
+              lastMessageId: messageId,
+              lastMessageAt: at(5).toISOString(),
+              mentionCount: 0,
+            },
           ],
         },
       ],
@@ -255,7 +285,12 @@ test('read-states API against PostgreSQL', async (t) => {
         {
           serverId: serverB,
           channels: [
-            { channelId: channelB, lastMessageId: laterId, lastMessageAt: later.toISOString() },
+            {
+              channelId: channelB,
+              lastMessageId: laterId,
+              lastMessageAt: later.toISOString(),
+              mentionCount: 0,
+            },
           ],
         },
       ],
@@ -329,18 +364,147 @@ test('read-states API against PostgreSQL', async (t) => {
         {
           serverId: low,
           channels: [
-            { channelId: lowB, lastMessageId: lowBId, lastMessageAt: at(9).toISOString() },
-            { channelId: lowA, lastMessageId: lowAId, lastMessageAt: at(5).toISOString() },
+            {
+              channelId: lowB,
+              lastMessageId: lowBId,
+              lastMessageAt: at(9).toISOString(),
+              mentionCount: 0,
+            },
+            {
+              channelId: lowA,
+              lastMessageId: lowAId,
+              lastMessageAt: at(5).toISOString(),
+              mentionCount: 0,
+            },
           ],
         },
         {
           serverId: high,
           channels: [
-            { channelId: highA, lastMessageId: highAId, lastMessageAt: at(7).toISOString() },
+            {
+              channelId: highA,
+              lastMessageId: highAId,
+              lastMessageAt: at(7).toISOString(),
+              mentionCount: 0,
+            },
           ],
         },
       ],
     });
+  });
+
+  /** mentionCount de cada canal sin leer del usuario. */
+  const mentionCounts = async (userId: string): Promise<Record<string, number>> =>
+    Object.fromEntries(
+      (await unread(userId)).servers.flatMap((server) =>
+        server.channels.map((c) => [c.channelId, c.mentionCount]),
+      ),
+    );
+  const lastReadStateEvent = (userId: string) =>
+    readStateEvents.filter((event) => event.userId === userId).at(-1)?.payload;
+
+  await t.test('mentionCount is 0 for unread channels without mentions', async () => {
+    const user = newUser();
+    const server = newServer();
+    const channel = newChannel();
+    await join(user, server, at(0));
+    await message(channel, server, at(5), undefined, [newUser()]);
+
+    assert.deepEqual(await mentionCounts(user), { [channel]: 0 });
+  });
+
+  await t.test(
+    'counts only mentions after the read point; a partial ack leaves the rest',
+    async () => {
+      const user = newUser();
+      const server = newServer();
+      const channel = newChannel();
+      await join(user, server, at(0));
+      const first = await message(channel, server, at(1), undefined, [user]);
+      await message(channel, server, at(2), undefined, [user]);
+      const third = await message(channel, server, at(3), undefined, [user]);
+      await message(channel, server, at(4));
+
+      assert.deepEqual(await mentionCounts(user), { [channel]: 3 });
+
+      // Ack hasta el primer mensaje: quedan las menciones de at(2) y at(3).
+      assert.equal((await ack(user, channel, first)).status, 204);
+      assert.deepEqual(await mentionCounts(user), { [channel]: 2 });
+      assert.deepEqual(lastReadStateEvent(user), {
+        channelId: channel,
+        lastReadAt: at(1).toISOString(),
+        mentionCount: 2,
+      });
+
+      // Ack hasta at(3): ninguna mención pendiente, pero el canal sigue sin leer (at(4)).
+      assert.equal((await ack(user, channel, third)).status, 204);
+      assert.deepEqual(await mentionCounts(user), { [channel]: 0 });
+      assert.equal(lastReadStateEvent(user)?.mentionCount, 0);
+    },
+  );
+
+  await t.test('an ack that reads the whole channel reports mentionCount 0', async () => {
+    const user = newUser();
+    const server = newServer();
+    const channel = newChannel();
+    await join(user, server, at(0));
+    const last = await message(channel, server, at(1), undefined, [user]);
+
+    assert.equal((await ack(user, channel, last)).status, 204);
+
+    assert.deepEqual(await unread(user), { servers: [] });
+    assert.deepEqual(lastReadStateEvent(user), {
+      channelId: channel,
+      lastReadAt: at(1).toISOString(),
+      mentionCount: 0,
+    });
+  });
+
+  await t.test('ack-all reads every mention; only later ones count again', async () => {
+    const user = newUser();
+    const server = newServer();
+    const channel = newChannel();
+    await join(user, server, at(0));
+    await message(channel, server, at(1), undefined, [user]);
+
+    assert.equal((await ackAll(user)).status, 204);
+    assert.deepEqual(await unread(user), { servers: [] });
+    assert.deepEqual(Object.keys(lastReadStateEvent(user) ?? {}), ['readAllAt']);
+
+    // Posterior al read_all_at (now()): un mensaje "del futuro" vuelve a contar.
+    const future = new Date(Date.now() + 60_000);
+    await message(channel, server, future, undefined, [user]);
+    assert.deepEqual(await mentionCounts(user), { [channel]: 1 });
+  });
+
+  await t.test('mentions before joined_at do not count after rejoining', async () => {
+    const user = newUser();
+    const server = newServer();
+    const channel = newChannel();
+    await join(user, server, at(0));
+    await message(channel, server, at(1), undefined, [user]);
+    await leave(user, server, at(2));
+    await join(user, server, at(5));
+    await message(channel, server, at(6));
+
+    assert.deepEqual(await mentionCounts(user), { [channel]: 0 });
+  });
+
+  await t.test('mentions of deleted channels and servers are not counted', async () => {
+    const user = newUser();
+    const home = newServer();
+    const deletedChannel = newChannel();
+    const goneServer = newServer();
+    const goneChannel = newChannel();
+    await join(user, home, at(0));
+    await join(user, goneServer, at(0));
+    await message(deletedChannel, home, at(1), undefined, [user]);
+    await message(goneChannel, goneServer, at(1), undefined, [user]);
+    await deleteChannel(home, deletedChannel, at(2));
+    await deleteServer(goneServer, at(2));
+
+    assert.deepEqual(await unread(user), { servers: [] });
+    assert.deepEqual(await mentionCounts(user), {});
   });
 
   await t.test('ack with a timeuuid from the future stores now()', async () => {

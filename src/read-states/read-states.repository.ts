@@ -1,3 +1,4 @@
+import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
 
 export type ReadStatesDb = Pick<PrismaClient, '$queryRaw' | '$executeRaw'>;
@@ -7,6 +8,15 @@ export interface UnreadChannelRow {
   channelId: string;
   lastMessageId: string;
   lastMessageAt: Date;
+  /** Menciones del usuario en el canal posteriores al punto de lectura. */
+  mentionCount: number;
+}
+
+export interface AckResult {
+  /** last_read_at efectivo que quedó guardado. */
+  lastReadAt: Date;
+  /** Menciones del canal que siguen sin leer después del ack. */
+  mentionCount: number;
 }
 
 export interface ReadStatesRepository {
@@ -14,9 +24,10 @@ export interface ReadStatesRepository {
   listUnread(userId: string): Promise<UnreadChannelRow[]>;
   /**
    * Avanza el señalador del canal a min(readAt, now()); nunca retrocede.
-   * Devuelve el last_read_at efectivo que quedó guardado.
+   * Devuelve el last_read_at efectivo que quedó guardado y las menciones que
+   * siguen sin leer en el canal.
    */
-  ack(userId: string, channelId: string, readAt: Date): Promise<Date>;
+  ack(userId: string, channelId: string, readAt: Date): Promise<AckResult>;
   /** Marca todo como leído hasta now(); nunca retrocede. Devuelve el read_all_at guardado. */
   ackAll(userId: string): Promise<Date>;
 }
@@ -27,39 +38,62 @@ const requireRow = <T>(row: T | undefined): T => {
 };
 
 /**
+ * Canales sin leer del usuario (opcionalmente uno solo), con su mentionCount.
+ * Es la única definición de "sin leer" del servicio:
+ * - punto de lectura (`p.read_point`) = GREATEST(last_read_at, read_all_at,
+ *   joined_at), con cada NULL como -infinity (nunca leyó / nunca marcó todo);
+ * - el canal está sin leer si last_message_at > read_point, y una mención si
+ *   su created_at > read_point;
+ * - solo membresías abiertas de servidores no borrados, y canales vivos con
+ *   server_id y actividad conocidos (el JOIN por server_id descarta los NULL).
+ *
+ * Una mención sin leer implica canal sin leer (su mensaje es <= last_message_at),
+ * así que contarlas solo en estas filas no pierde ninguna. El conteo usa el
+ * índice (user_id, channel_id, created_at) de mentions.
+ */
+const unreadChannels = (userId: string, channelId?: string): Prisma.Sql => Prisma.sql`
+  SELECT
+    c.server_id::text AS "serverId",
+    c.channel_id::text AS "channelId",
+    c.last_message_id::text AS "lastMessageId",
+    c.last_message_at AS "lastMessageAt",
+    (
+      SELECT count(*)::int FROM mentions mn
+      WHERE mn.user_id = m.user_id
+        AND mn.channel_id = c.channel_id
+        AND mn.created_at > p.read_point
+    ) AS "mentionCount"
+  FROM server_memberships m
+  JOIN channels c ON c.server_id = m.server_id
+  LEFT JOIN read_states r ON r.user_id = m.user_id AND r.channel_id = c.channel_id
+  LEFT JOIN user_settings s ON s.user_id = m.user_id
+  CROSS JOIN LATERAL (
+    SELECT GREATEST(
+      COALESCE(r.last_read_at, '-infinity'::timestamptz),
+      COALESCE(s.read_all_at, '-infinity'::timestamptz),
+      COALESCE(m.joined_at, '-infinity'::timestamptz)
+    ) AS read_point
+  ) p
+  WHERE m.user_id = ${userId}::uuid
+    AND m.left_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM deleted_servers d WHERE d.server_id = m.server_id)
+    AND c.deleted_at IS NULL
+    AND c.last_message_id IS NOT NULL
+    AND c.last_message_at IS NOT NULL
+    AND c.last_message_at > p.read_point
+    ${channelId === undefined ? Prisma.empty : Prisma.sql`AND c.channel_id = ${channelId}::uuid`}
+`;
+
+/**
  * SQL directo (como src/projections/projections.ts): Prisma no expresa el
  * GREATEST con -infinity ni el upsert con GREATEST/LEAST. Parámetros con cast
  * explícito porque el driver los envía como texto.
  */
 export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesRepository => ({
-  /**
-   * Sin leer: last_message_at > GREATEST(last_read_at, read_all_at, joined_at),
-   * con cada NULL como -infinity (nunca leyó / nunca marcó todo). Solo
-   * membresías abiertas de servidores no borrados, y canales vivos con
-   * server_id y actividad conocidos (el JOIN por server_id descarta los NULL).
-   */
+  /** Ordenados por servidor y por actividad, del más reciente al más viejo. */
   listUnread: (userId) =>
     db.$queryRaw<UnreadChannelRow[]>`
-      SELECT
-        c.server_id::text AS "serverId",
-        c.channel_id::text AS "channelId",
-        c.last_message_id::text AS "lastMessageId",
-        c.last_message_at AS "lastMessageAt"
-      FROM server_memberships m
-      JOIN channels c ON c.server_id = m.server_id
-      LEFT JOIN read_states r ON r.user_id = m.user_id AND r.channel_id = c.channel_id
-      LEFT JOIN user_settings s ON s.user_id = m.user_id
-      WHERE m.user_id = ${userId}::uuid
-        AND m.left_at IS NULL
-        AND NOT EXISTS (SELECT 1 FROM deleted_servers d WHERE d.server_id = m.server_id)
-        AND c.deleted_at IS NULL
-        AND c.last_message_id IS NOT NULL
-        AND c.last_message_at IS NOT NULL
-        AND c.last_message_at > GREATEST(
-          COALESCE(r.last_read_at, '-infinity'::timestamptz),
-          COALESCE(s.read_all_at, '-infinity'::timestamptz),
-          COALESCE(m.joined_at, '-infinity'::timestamptz)
-        )
+      ${unreadChannels(userId)}
       ORDER BY c.server_id, c.last_message_at DESC, c.channel_id
     `,
 
@@ -72,7 +106,12 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
         last_read_at = GREATEST(r.last_read_at, EXCLUDED.last_read_at)
       RETURNING r.last_read_at AS "lastReadAt"
     `;
-    return requireRow(row).lastReadAt;
+    // Después del upsert (sentencia aparte, ya commiteada): un canal que dejó de
+    // estar sin leer no aparece y le quedan 0 menciones.
+    const [remaining] = await db.$queryRaw<Array<{ mentionCount: number }>>`
+      SELECT u."mentionCount" FROM (${unreadChannels(userId, channelId)}) u
+    `;
+    return { lastReadAt: requireRow(row).lastReadAt, mentionCount: remaining?.mentionCount ?? 0 };
   },
 
   ackAll: async (userId) => {
@@ -90,7 +129,12 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
 
 export interface UnreadServer {
   serverId: string;
-  channels: Array<{ channelId: string; lastMessageId: string; lastMessageAt: string }>;
+  channels: Array<{
+    channelId: string;
+    lastMessageId: string;
+    lastMessageAt: string;
+    mentionCount: number;
+  }>;
 }
 
 /** Agrupa las filas (ya ordenadas por servidor) en la forma de GET /read-states. */
@@ -106,6 +150,7 @@ export const groupUnreadByServer = (rows: readonly UnreadChannelRow[]): UnreadSe
       channelId: row.channelId,
       lastMessageId: row.lastMessageId,
       lastMessageAt: row.lastMessageAt.toISOString(),
+      mentionCount: row.mentionCount,
     });
   }
   return [...servers.values()];

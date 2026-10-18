@@ -6,6 +6,7 @@ import { serverRoom, userRoom } from './rooms.js';
 // Contrato de cada evento: docs/contracts/socket-events.md.
 
 export const CHANNEL_ACTIVITY = 'channel.activity';
+export const MENTION_RECEIVED = 'mention.received';
 export const READ_STATE_UPDATED = 'read_state.updated';
 export const MEMBERSHIP_REVOKED = 'membership.revoked';
 export const MEMBER_REMOVED = 'member.removed';
@@ -24,7 +25,17 @@ export type RealtimeEffect =
   | ({ type: 'channel.activity' } & ChannelActivity)
   | { type: 'membership.joined'; userId: string; serverId: string }
   | { type: 'membership.left'; userId: string; serverId: string; reason: string; revokedAt: Date }
-  | { type: 'server.closed'; serverId: string };
+  | { type: 'server.closed'; serverId: string }
+  | {
+      type: 'mention.received';
+      userId: string;
+      serverId: string;
+      channelId: string;
+      messageId: string;
+      authorId: string;
+      /** createdAt del mensaje (no el momento de la inserción). */
+      createdAt: Date;
+    };
 
 /**
  * Emisiones y cambios de rooms. Ningún método tira: un fallo se loguea en warn
@@ -33,7 +44,9 @@ export type RealtimeEffect =
  */
 export interface RealtimeNotifier {
   publish(effects: readonly RealtimeEffect[]): void;
-  channelRead(userId: string, channelId: string, lastReadAt: Date): void;
+  /** mentionCount: menciones del canal que siguen sin leer después del ack. */
+  channelRead(userId: string, channelId: string, lastReadAt: Date, mentionCount: number): void;
+  /** Sin mentionCount: "todo leído" deja en 0 las menciones de todos los canales. */
   allRead(userId: string, readAllAt: Date): void;
 }
 
@@ -106,16 +119,30 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         });
         return;
       }
+      case 'mention.received': {
+        const { userId, serverId, channelId, messageId, authorId, createdAt } = effect;
+        attempt(effect.type, { userId, serverId, channelId }, () => {
+          io.to(userRoom(userId)).emit(MENTION_RECEIVED, {
+            serverId,
+            channelId,
+            messageId,
+            authorId,
+            createdAt: createdAt.toISOString(),
+          });
+        });
+        return;
+      }
     }
   };
 
   return {
     publish: (effects) => effects.forEach(apply),
-    channelRead: (userId, channelId, lastReadAt) =>
+    channelRead: (userId, channelId, lastReadAt, mentionCount) =>
       attempt(READ_STATE_UPDATED, { userId, channelId }, () => {
         io.to(userRoom(userId)).emit(READ_STATE_UPDATED, {
           channelId,
           lastReadAt: lastReadAt.toISOString(),
+          mentionCount,
         });
       }),
     allRead: (userId, readAllAt) =>

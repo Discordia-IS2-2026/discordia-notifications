@@ -6,6 +6,7 @@ import {
   applyMembershipRevoked,
   applyMessageCreated,
   applyServerDeleted,
+  isLiveChannel,
 } from '../projections/projections.js';
 import type { Tx } from '../projections/projections.js';
 import { noopNotifier } from '../realtime/notifier.js';
@@ -102,23 +103,39 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
  * channel.activity solo si el evento avanzó el último mensaje del canal, con el
  * server_id que quedó en la fila (del evento o ya guardado). Sin server_id o
  * con el canal borrado no hay a quién avisar. Nunca lleva el contenido.
+ *
+ * mention.received, uno por usuario al que se le insertó la fila en `mentions`.
+ * applyMessageCreated solo las inserta en un canal vivo, con la misma condición
+ * (`isLiveChannel`) que channel.activity.
  */
 export const projectMessagingEvent: Projection<MessageCreatedEvent> = async (tx, event) => {
-  const { changed, advanced } = await applyMessageCreated(tx, event);
-  if (!advanced || advanced.serverId === null || advanced.deletedAt !== null) {
-    return { changed, effects: [] };
+  const { changed, advanced, mentioned } = await applyMessageCreated(tx, event);
+  const effects: RealtimeEffect[] = [];
+
+  if (advanced && isLiveChannel(advanced)) {
+    effects.push({
+      type: 'channel.activity',
+      serverId: advanced.serverId,
+      channelId: event.channelId,
+      lastMessageId: advanced.lastMessageId,
+      lastMessageAt: advanced.lastMessageAt,
+      authorId: event.authorId,
+    });
   }
-  return {
-    changed,
-    effects: [
-      {
-        type: 'channel.activity',
-        serverId: advanced.serverId,
+
+  if (mentioned) {
+    for (const userId of mentioned.userIds) {
+      effects.push({
+        type: 'mention.received',
+        userId,
+        serverId: mentioned.serverId,
         channelId: event.channelId,
-        lastMessageId: advanced.lastMessageId,
-        lastMessageAt: advanced.lastMessageAt,
+        messageId: event.messageId,
         authorId: event.authorId,
-      },
-    ],
-  };
+        createdAt: event.createdAt,
+      });
+    }
+  }
+
+  return { changed, effects };
 };

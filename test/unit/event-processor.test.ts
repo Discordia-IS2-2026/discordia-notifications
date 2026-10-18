@@ -152,13 +152,17 @@ test('server.deleted adds up every row it changed', async () => {
   assert.match(fake.statements[3] ?? '', /UPDATE channels/);
 });
 
-const messageCreated = (serverIdValue?: string | null): MessageCreatedEvent => ({
+const messageCreated = (
+  serverIdValue?: string | null,
+  mentions: string[] = [],
+): MessageCreatedEvent => ({
   eventId: randomUUID(),
   type: 'message.created',
   channelId: randomUUID(),
   messageId: randomUUID(),
   authorId: randomUUID(),
   createdAt: new Date('2026-09-30T12:00:00.000Z'),
+  mentions,
   serverId: serverIdValue,
 });
 
@@ -229,6 +233,137 @@ test('message.created yields no channel.activity when it does not advance the ch
     const { effects } = await projectMessagingEvent(fakeTx([1], rows).tx, event);
     assert.deepEqual(effects, [], name);
   }
+});
+
+test('message.created without mentions does not insert rows nor emit mention.received', async () => {
+  const event = messageCreated(serverId);
+  const fake = fakeTx([1], [[channelRow(event)]]);
+
+  const { effects } = await projectMessagingEvent(fake.tx, event);
+
+  assert.equal(
+    fake.statements.some((statement) => statement.includes('INSERT INTO mentions')),
+    false,
+  );
+  assert.deepEqual(
+    effects.map((effect) => effect.type),
+    ['channel.activity'],
+  );
+});
+
+test('message.created with mentions inserts a row per recipient and emits mention.received', async () => {
+  const mentionedId = randomUUID();
+  const event = messageCreated(serverId, [mentionedId]);
+  const fake = fakeTx([1], [[channelRow(event)], [{ userId: mentionedId }]]);
+
+  const { changed, effects } = await projectMessagingEvent(fake.tx, event);
+
+  assert.equal(changed, 3);
+  assert.match(
+    fake.statements[3] ?? '',
+    /INSERT INTO mentions .* ON CONFLICT \(user_id, message_id\) DO NOTHING RETURNING/,
+  );
+  assert.deepEqual(effects, [
+    {
+      type: 'channel.activity',
+      serverId,
+      channelId: event.channelId,
+      lastMessageId: event.messageId,
+      lastMessageAt: event.createdAt,
+      authorId: event.authorId,
+    },
+    {
+      type: 'mention.received',
+      userId: mentionedId,
+      serverId,
+      channelId: event.channelId,
+      messageId: event.messageId,
+      authorId: event.authorId,
+      createdAt: event.createdAt,
+    },
+  ]);
+});
+
+test('mention.received is emitted even when the message does not advance the channel', async () => {
+  const mentionedId = randomUUID();
+  const event = messageCreated(serverId, [mentionedId]);
+  // El canal ya tenía un mensaje más nuevo: el upsert no avanza (aunque devuelve la fila).
+  const fake = fakeTx(
+    [0],
+    [[channelRow(event, { lastMessageId: randomUUID() })], [{ userId: mentionedId }]],
+  );
+
+  const { effects } = await projectMessagingEvent(fake.tx, event);
+
+  assert.deepEqual(effects, [
+    {
+      type: 'mention.received',
+      userId: mentionedId,
+      serverId,
+      channelId: event.channelId,
+      messageId: event.messageId,
+      authorId: event.authorId,
+      createdAt: event.createdAt,
+    },
+  ]);
+});
+
+test('mentions of an older message use the stored channel state to decide', async () => {
+  const mentionedId = randomUUID();
+  const event = messageCreated(serverId, [mentionedId]);
+  // El upsert no tocó la fila (había un mensaje más nuevo): se lee el estado guardado.
+  const fake = fakeTx([0], [[], [{ serverId, deletedAt: null }], [{ userId: mentionedId }]]);
+
+  const { changed, effects } = await projectMessagingEvent(fake.tx, event);
+
+  assert.equal(changed, 1);
+  assert.match(fake.statements[3] ?? '', /SELECT server_id::text AS "serverId", deleted_at/);
+  assert.match(fake.statements[4] ?? '', /INSERT INTO mentions/);
+  assert.deepEqual(
+    effects.map((effect) => effect.type),
+    ['mention.received'],
+  );
+});
+
+test('no mentions are inserted nor emitted for a deleted channel or server, or without server_id', async () => {
+  const mentionedId = randomUUID();
+  const event = messageCreated(serverId, [mentionedId]);
+  // Un server.deleted también marca deleted_at en sus canales: el mismo caso.
+  const cases: Array<[string, unknown[][]]> = [
+    ['deleted channel (upserted row)', [[channelRow(event, { deletedAt: new Date() })]]],
+    ['deleted channel (stored row)', [[], [{ serverId, deletedAt: new Date() }]]],
+    ['channel without server_id', [[], [{ serverId: null, deletedAt: null }]]],
+  ];
+
+  for (const [name, rows] of cases) {
+    const fake = fakeTx([0], rows);
+    const { changed, effects } = await projectMessagingEvent(fake.tx, event);
+
+    assert.equal(
+      fake.statements.some((statement) => statement.includes('INSERT INTO mentions')),
+      false,
+      name,
+    );
+    assert.equal(
+      effects.some((effect) => effect.type === 'mention.received'),
+      false,
+      name,
+    );
+    assert.equal(changed, name.startsWith('deleted channel (upserted') ? 1 : 0, name);
+  }
+});
+
+test('only the author mentioned does not touch mentions at all', async () => {
+  const event = messageCreated(serverId);
+  event.mentions = [event.authorId];
+  const fake = fakeTx([0], [[]]);
+
+  await projectMessagingEvent(fake.tx, event);
+
+  assert.equal(
+    fake.statements.some((statement) => /mentions|SELECT server_id/.test(statement)),
+    false,
+  );
 });
 
 const memberId = randomUUID();

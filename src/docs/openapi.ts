@@ -39,7 +39,7 @@ export const openapi = {
         operationId: 'listUnreadChannels',
         summary: 'Listar los canales sin leer del usuario, agrupados por servidor',
         description:
-          'Un canal está sin leer si su último mensaje es posterior al mayor entre el último ack del canal, el último ack-all y la fecha en que el usuario entró al servidor. Solo incluye servidores con membresía abierta y no borrados, y canales no borrados con servidor y actividad conocidos. Servidores ordenados por serverId; canales por último mensaje, más reciente primero.',
+          'Un canal está sin leer si su último mensaje es posterior al mayor entre el último ack del canal, el último ack-all y la fecha en que el usuario entró al servidor. Solo incluye servidores con membresía abierta y no borrados, y canales no borrados con servidor y actividad conocidos. Cada canal trae mentionCount: las menciones al usuario posteriores a ese mismo punto de lectura (una mención está leída cuando el punto de lectura la alcanza). Servidores ordenados por serverId; canales por último mensaje, más reciente primero.',
         security: [{ UserId: [] }],
         responses: {
           '200': {
@@ -60,7 +60,7 @@ export const openapi = {
         operationId: 'ackChannel',
         summary: 'Marcar un canal como leído hasta un mensaje',
         description:
-          'Mueve el señalador del canal hasta el timestamp embebido en lastMessageId (timeuuid de discordia-messaging), no hasta el reloj del cliente. Un timestamp futuro se recorta a la hora actual. El señalador nunca retrocede: un ack con un mensaje más viejo que el ya guardado no cambia nada. No verifica membresía: solo modifica el señalador del propio usuario. Después del 204 emite `read_state.updated` `{ channelId, lastReadAt }` (valor guardado) a los sockets del usuario (docs/contracts/socket-events.md).',
+          'Mueve el señalador del canal hasta el timestamp embebido en lastMessageId (timeuuid de discordia-messaging), no hasta el reloj del cliente. Un timestamp futuro se recorta a la hora actual. El señalador nunca retrocede: un ack con un mensaje más viejo que el ya guardado no cambia nada. No verifica membresía: solo modifica el señalador del propio usuario. Después del 204 emite `read_state.updated` `{ channelId, lastReadAt, mentionCount }` (valor guardado y menciones que siguen sin leer en el canal) a los sockets del usuario (docs/contracts/socket-events.md).',
         security: [{ UserId: [] }],
         parameters: [channelIdParameter],
         requestBody: {
@@ -91,7 +91,7 @@ export const openapi = {
         operationId: 'ackAllChannels',
         summary: 'Marcar todos los canales como leídos',
         description:
-          'Registra "leído todo" hasta la hora actual para todos los servidores del usuario. Los mensajes posteriores vuelven a contar como sin leer. No requiere cuerpo. Después del 204 emite `read_state.updated` `{ readAllAt }` (valor guardado) a los sockets del usuario.',
+          'Registra "leído todo" hasta la hora actual para todos los servidores del usuario. Los mensajes posteriores vuelven a contar como sin leer. No requiere cuerpo. Después del 204 emite `read_state.updated` `{ readAllAt }` (valor guardado) a los sockets del usuario: implica que todas las menciones hasta readAllAt quedan leídas.',
         security: [{ UserId: [] }],
         responses: {
           '204': { description: 'Todo marcado como leído' },
@@ -177,7 +177,7 @@ export const openapi = {
       UnreadChannel: {
         type: 'object',
         additionalProperties: false,
-        required: ['channelId', 'lastMessageId', 'lastMessageAt'],
+        required: ['channelId', 'lastMessageId', 'lastMessageAt', 'mentionCount'],
         properties: {
           channelId: { type: 'string', format: 'uuid' },
           lastMessageId: {
@@ -186,6 +186,12 @@ export const openapi = {
             description: 'timeuuid del último mensaje (discordia-messaging)',
           },
           lastMessageAt: { type: 'string', format: 'date-time' },
+          mentionCount: {
+            type: 'integer',
+            minimum: 0,
+            description:
+              'Menciones al usuario en el canal posteriores a su punto de lectura (el mismo que define si el canal está sin leer).',
+          },
         },
       },
       AckReadState: {

@@ -77,6 +77,39 @@ veces tiene que dar el mismo resultado.
 El autor también lo recibe. El backend ya avanzó su señalador, así que el cliente no
 debería marcarle el canal como no leído si `authorId` es el usuario actual.
 
+### `mention.received`
+
+- **Room:** `user:{userId}`. Le llega a **todos** los sockets del usuario mencionado
+  (pestañas y dispositivos).
+- **Cuándo:** después del commit de un `message.created` cuyas `mentions` incluyen al
+  usuario y no es el autor (la auto-mención no notifica). Solo si la fila en `mentions`
+  se insertó (evento aplicado), y eso solo pasa en un canal vivo: con `server_id`
+  conocido y sin borrar, la misma condición que `channel.activity`. Una mención en un
+  canal o servidor borrado no se guarda ni se avisa.
+- **Qué es:** el **aviso** de la notificación destacada. El resaltado del mensaje en el
+  canal ya lo resuelve el cliente con el evento `message.created` de
+  `discordia-messaging` (que lleva `mentions`); este evento solo avisa "te mencionaron".
+- **Datos:** ids y el `createdAt` del mensaje (no el momento del aviso), nunca contenido.
+
+```json
+{
+  "serverId": "uuid",
+  "channelId": "uuid",
+  "messageId": "timeuuid",
+  "authorId": "uuid",
+  "createdAt": "2026-09-30T12:00:00.000Z"
+}
+```
+
+- **Leída:** la mención no tiene estado propio. Está leída cuando el punto de lectura
+  del canal (el mismo de `GET /read-states`: el mayor entre el último ack del canal, el
+  último ack-all y la fecha de ingreso al servidor) alcanza su `createdAt`. El cliente
+  lleva la cuenta con `mentionCount` de `GET /read-states` y de `read_state.updated`.
+- Entrega **at-most-once**, igual que `channel.activity`: no hay buffer para sockets
+  desconectados. Lo que se perdió se recupera al (re)conectar con `GET /read-states`,
+  que trae el `mentionCount` de cada canal (ver
+  [ADR 0001](../adr/ADR-0001-menciones-persistidas.md)).
+
 ### `read_state.updated`
 
 - **Room:** `user:{userId}`. Le llega a **todos** los sockets del usuario, incluido el
@@ -86,13 +119,16 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
 - **Valor:** siempre el **efectivo guardado**. Como el señalador nunca retrocede, un
   ack con un mensaje más viejo emite el valor que ya estaba.
 
-Después de un ack de canal:
+Después de un ack de canal, con `mentionCount`: las menciones del canal que siguen sin
+leer (posteriores al punto de lectura que quedó; 0 si el canal ya no está sin leer):
 
 ```json
-{ "channelId": "uuid", "lastReadAt": "2026-09-30T12:34:56.789Z" }
+{ "channelId": "uuid", "lastReadAt": "2026-09-30T12:34:56.789Z", "mentionCount": 0 }
 ```
 
-Después de un ack-all:
+Después de un ack-all, sin `mentionCount`: "todo leído" hasta `readAllAt` deja en 0 las
+menciones de todos los canales, así que el campo sería redundante (y el evento no es de
+un canal):
 
 ```json
 { "readAllAt": "2026-09-30T13:00:00.000Z" }

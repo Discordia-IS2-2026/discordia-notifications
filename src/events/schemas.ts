@@ -54,7 +54,11 @@ export const messageCreatedSchema = z.object({
   messageId: id,
   authorId: id,
   createdAt: timestamp,
-  // Todavía no lo publica messaging; cuando llegue, se usa.
+  // Ids ya validados por messaging contra los miembros del servidor. Un messaging
+  // sin actualizar no lo manda: default [] (ver docs/contracts/consumed-events.md).
+  mentions: z.array(id).default([]),
+  // Messaging lo publica cuando su chequeo de membresía lo devuelve; sigue siendo
+  // opcional (un evento sin él se aplica igual, sin atribuir el canal a un servidor).
   serverId: id.nullish(),
 });
 

@@ -22,7 +22,8 @@ src/
                            conectar), memberships.ts (servidores del usuario),
                            notifier.ts (emits y rooms en caliente), revocation.ts, rooms.ts
   events/                  schemas zod (schemas.ts) y parseo por routing key (parse.ts)
-  projections/             SQL de cada regla (upserts condicionales, lock por servidor)
+  projections/             SQL de cada regla (upserts condicionales, lock por servidor,
+                           menciones); isLiveChannel decide si un canal puede notificar
   consumers/               event-consumer.ts (ack/DLQ/reintentos), event-processor.ts
                            (transacción + processed_events), servers/messaging.consumer.ts
   generated/prisma/        cliente generado: no editar, no commitear
@@ -53,6 +54,14 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
 - Read-states: el señalador nunca retrocede (`GREATEST` en cada upsert). El ack toma el
   timestamp del timeuuid (`timeuuidToDate`), nunca el reloj del cliente, recortado con
   `LEAST(ts, now())`.
+  - "Sin leer" se define una sola vez, en `unreadChannels`
+    (`src/read-states/read-states.repository.ts`): punto de lectura
+    `GREATEST(last_read_at, read_all_at, joined_at)` y los filtros de membresía activa y
+    canales/servidores vivos. Cualquier conteo nuevo por canal se cuelga de ahí.
+- Menciones: no tienen estado de lectura propio. Una mención está leída cuando el punto
+  de lectura del canal alcanza su `created_at` (`mentionCount` en `GET /read-states` y
+  en `read_state.updated`). Solo se insertan en canales vivos (`isLiveChannel`, la misma
+  condición que `channel.activity`).
 - `/livez` no toca dependencias. `/readyz` verifica PostgreSQL, RabbitMQ y Redis con
   timeout, y nombra en el 503 la dependencia que falla.
 - RabbitMQ:

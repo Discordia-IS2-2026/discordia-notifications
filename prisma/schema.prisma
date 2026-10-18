@@ -74,3 +74,26 @@ model UserSetting {
 
   @@map("user_settings")
 }
+
+/// Notificación por mención: una fila por usuario mencionado en un message.created
+/// (`mentions` ya validado por messaging). Idempotente por (user_id, message_id).
+/// Es el respaldo persistido del aviso `mention.received`. No guarda estado de
+/// lectura: una mención está leída cuando el punto de lectura del canal
+/// (GREATEST(last_read_at, read_all_at, joined_at), el mismo de read-states) es
+/// posterior o igual a su created_at.
+/// Solo se insertan en canales vivos con server_id conocido (las mismas
+/// condiciones que channel.activity); server_id sigue nullable en el esquema.
+/// Índice (user_id, channel_id, created_at): mentionCount por canal en GET
+/// /read-states y en el ack.
+model Mention {
+  userId    String   @map("user_id") @db.Uuid
+  messageId String   @map("message_id") @db.Uuid
+  serverId  String?  @map("server_id") @db.Uuid
+  channelId String   @map("channel_id") @db.Uuid
+  authorId  String   @map("author_id") @db.Uuid
+  createdAt DateTime @map("created_at") @db.Timestamptz(6)
+
+  @@id([userId, messageId])
+  @@index([userId, channelId, createdAt])
+  @@map("mentions")
+}
