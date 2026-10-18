@@ -33,6 +33,8 @@ export type RealtimeEffect =
       channelId: string;
       messageId: string;
       authorId: string;
+      /** createdAt del mensaje (no el momento de la inserción). */
+      createdAt: Date;
     };
 
 /**
@@ -42,7 +44,9 @@ export type RealtimeEffect =
  */
 export interface RealtimeNotifier {
   publish(effects: readonly RealtimeEffect[]): void;
-  channelRead(userId: string, channelId: string, lastReadAt: Date): void;
+  /** mentionCount: menciones del canal que siguen sin leer después del ack. */
+  channelRead(userId: string, channelId: string, lastReadAt: Date, mentionCount: number): void;
+  /** Sin mentionCount: "todo leído" deja en 0 las menciones de todos los canales. */
   allRead(userId: string, readAllAt: Date): void;
 }
 
@@ -116,13 +120,14 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         return;
       }
       case 'mention.received': {
-        const { userId, serverId, channelId, messageId, authorId } = effect;
+        const { userId, serverId, channelId, messageId, authorId, createdAt } = effect;
         attempt(effect.type, { userId, serverId, channelId }, () => {
           io.to(userRoom(userId)).emit(MENTION_RECEIVED, {
             serverId,
             channelId,
             messageId,
             authorId,
+            createdAt: createdAt.toISOString(),
           });
         });
         return;
@@ -132,11 +137,12 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
 
   return {
     publish: (effects) => effects.forEach(apply),
-    channelRead: (userId, channelId, lastReadAt) =>
+    channelRead: (userId, channelId, lastReadAt, mentionCount) =>
       attempt(READ_STATE_UPDATED, { userId, channelId }, () => {
         io.to(userRoom(userId)).emit(READ_STATE_UPDATED, {
           channelId,
           lastReadAt: lastReadAt.toISOString(),
+          mentionCount,
         });
       }),
     allRead: (userId, readAllAt) =>

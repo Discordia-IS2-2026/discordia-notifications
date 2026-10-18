@@ -97,8 +97,8 @@ Evento plano, sin envoltura (`publishEvent` en
 ### `message.created`
 
 - **Campos usados:** `eventId`, `channelId`, `messageId` (timeuuid), `authorId`,
-  `createdAt`, `mentions` (opcional: `[]` si no hay) y `serverId` (opcional: hoy messaging
-  no lo publica).
+  `createdAt`, `mentions` (opcional: `[]` si no hay) y `serverId` (messaging lo publica
+  cuando su chequeo de membresía lo devuelve; sigue siendo opcional).
 - **Campos ignorados:** `bucket`, `edited`, `deleted` y `clientMsgId`. **`content`**
   se descarta al parsear: no se persiste ni se loguea.<br>
   `mentions` son ids ya validados por messaging contra los miembros del servidor: es un
@@ -114,5 +114,10 @@ Evento plano, sin envoltura (`publishEvent` en
     `last_read_at = GREATEST(existente, createdAt)`: tu propio mensaje no te deja el
     canal como no leído.
   - Por cada id de `mentions` (excluyendo al `authorId`): inserta una fila en `mentions`
-    (una notificación por usuario mencionado, idempotente por `(user_id, message_id)`).
-    Eso habilita el aviso en tiempo real y, a futuro, el centro de notificaciones.
+    (una notificación por usuario mencionado, idempotente por `(user_id, message_id)`),
+    **solo si el canal, tal como quedó, está vivo**: con `server_id` conocido y sin
+    `deleted_at` (la misma condición que `channel.activity`; un `server.deleted` también
+    marca sus canales). El `server_id` de la fila es el del canal. Las menciones de un
+    mensaje viejo (que no avanza el canal) también se guardan.
+  - La mención no guarda estado de lectura: está leída cuando el punto de lectura del
+    canal (`GREATEST(last_read_at, read_all_at, joined_at)`) alcanza su `created_at`.

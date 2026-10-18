@@ -6,8 +6,8 @@ Responsabilidad: Notificaciones in-app y push a partir de eventos de RabbitMQ, n
 PostgreSQL la proyección para calcular los "no leídos": membresías, última actividad por
 canal y señaladores de lectura. Expone la API REST de read-states (`/read-states`),
 `/livez`, `/readyz`, la documentación OpenAPI (`/docs`) y un Socket.IO autenticado que
-emite en tiempo real la actividad de los canales (`channel.activity`) y los cambios de
-lectura (`read_state.updated`).
+emite en tiempo real la actividad de los canales (`channel.activity`), las menciones
+(`mention.received`) y los cambios de lectura (`read_state.updated`).
 
 **Stack:** Node.js 24 · TypeScript (ESM) · PostgreSQL + Prisma 7 · RabbitMQ (amqplib) ·
 Socket.IO + Redis adapter · pino.
@@ -91,11 +91,11 @@ Contrato completo en `GET /openapi.json` y Swagger UI en `http://localhost:4040/
   `/readyz`, `/openapi.json` y `/docs` no lo requieren.
 - **Errores:** Problem Details (`application/problem+json`).
 
-| Endpoint                           | Qué hace                                                                                                                                                 |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /read-states`                 | Canales sin leer del usuario, agrupados por servidor: `{ "servers": [{ "serverId", "channels": [{ "channelId", "lastMessageId", "lastMessageAt" }] }] }` |
-| `POST /read-states/:channelId/ack` | Body `{ "lastMessageId": "<timeuuid>" }`. Mueve el señalador del canal hasta el timestamp del timeuuid (recortado a `now()`). Nunca retrocede. 204       |
-| `POST /read-states/ack-all`        | Marca todo como leído hasta `now()`. 204                                                                                                                 |
+| Endpoint                           | Qué hace                                                                                                                                                                 |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /read-states`                 | Canales sin leer del usuario, agrupados por servidor: `{ "servers": [{ "serverId", "channels": [{ "channelId", "lastMessageId", "lastMessageAt", "mentionCount" }] }] }` |
+| `POST /read-states/:channelId/ack` | Body `{ "lastMessageId": "<timeuuid>" }`. Mueve el señalador del canal hasta el timestamp del timeuuid (recortado a `now()`). Nunca retrocede. 204                       |
+| `POST /read-states/ack-all`        | Marca todo como leído hasta `now()`. 204                                                                                                                                 |
 
 Un canal está **sin leer** si
 `last_message_at > GREATEST(last_read_at, read_all_at, joined_at)`, con cada NULL como
@@ -135,8 +135,11 @@ curl -i -X POST http://localhost:4040/read-states/ack-all -H "x-user-id: $USER_I
   - `channel.activity` → `server:{serverId}`: un `message.created` avanzó el último
     mensaje del canal. Lleva `{ serverId, channelId, lastMessageId, lastMessageAt, authorId }`,
     nunca el contenido.
-  - `read_state.updated` → `user:{userId}`: después de un ack (`{ channelId, lastReadAt }`)
-    o de un ack-all (`{ readAllAt }`), con el valor efectivo guardado.
+  - `mention.received` → `user:{userId}`: alguien mencionó al usuario en un canal vivo.
+    Lleva `{ serverId, channelId, messageId, authorId, createdAt }`, nunca el contenido.
+  - `read_state.updated` → `user:{userId}`: después de un ack
+    (`{ channelId, lastReadAt, mentionCount }`) o de un ack-all (`{ readAllAt }`), con el
+    valor efectivo guardado.
 - Los emits van después del commit. Si fallan, se loguea un `warn` y no afectan el ack
   a RabbitMQ ni la respuesta HTTP. Son avisos: el cliente reconcilia con
   `GET /read-states` al (re)conectar.
@@ -152,6 +155,7 @@ const socket = io('http://localhost:4040', {
 });
 
 socket.on('channel.activity', (event) => console.log('activity', event));
+socket.on('mention.received', (event) => console.log('mention', event));
 socket.on('read_state.updated', (event) => console.log('read', event));
 ```
 
@@ -179,18 +183,22 @@ socket.on('read_state.updated', (event) => console.log('read', event));
 
 ## Modelo de datos
 
-| Tabla                | Qué guarda                                                                                                               |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `processed_events`   | `eventId` ya aplicados (deduplicación de entregas repetidas)                                                             |
-| `server_memberships` | Membresías por usuario y servidor. `left_at` NULL = miembro activo; `occurred_at` = timestamp del último evento aplicado |
-| `deleted_servers`    | Servidores borrados: un `membership.added` tardío no los revive                                                          |
-| `channels`           | Último mensaje por canal (`last_message_id`/`last_message_at`), `server_id` (cuando se conoce) y lápida `deleted_at`     |
-| `read_states`        | Hasta cuándo leyó cada usuario cada canal (`last_read_at`): lo mueven los acks y los mensajes propios                    |
-| `user_settings`      | Preferencias por usuario; hoy solo `read_all_at` ("marcar todo como leído")                                              |
+| Tabla                | Qué guarda                                                                                                                  |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `processed_events`   | `eventId` ya aplicados (deduplicación de entregas repetidas)                                                                |
+| `server_memberships` | Membresías por usuario y servidor. `left_at` NULL = miembro activo; `occurred_at` = timestamp del último evento aplicado    |
+| `deleted_servers`    | Servidores borrados: un `membership.added` tardío no los revive                                                             |
+| `channels`           | Último mensaje por canal (`last_message_id`/`last_message_at`), `server_id` (cuando se conoce) y lápida `deleted_at`        |
+| `read_states`        | Hasta cuándo leyó cada usuario cada canal (`last_read_at`): lo mueven los acks y los mensajes propios                       |
+| `user_settings`      | Preferencias por usuario; hoy solo `read_all_at` ("marcar todo como leído")                                                 |
+| `mentions`           | Una fila por usuario mencionado y mensaje (PK `(user_id, message_id)`), solo en canales vivos. Sin estado de lectura propio |
 
 Un canal tiene no leídos para un usuario cuando
 `channels.last_message_at > GREATEST(read_states.last_read_at, user_settings.read_all_at,
-server_memberships.joined_at)` (ver [API REST](#api-rest-read-states)). Los eventos pueden
+server_memberships.joined_at)` (ver [API REST](#api-rest-read-states)). Una mención
+está sin leer con la misma regla, comparando su `created_at` contra ese mismo punto de
+lectura: un ack o un ack-all que lo supera la marca leída (`mentionCount` en
+`GET /read-states`). Los eventos pueden
 llegar duplicados y fuera de orden: cada regla compara timestamps de dominio y nunca
 retrocede.
 

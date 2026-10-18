@@ -332,7 +332,6 @@ test('projections against PostgreSQL', async (t) => {
       assert.equal(row.channelId, channelId);
       assert.equal(row.authorId, authorId);
       assert.equal(row.createdAt.toISOString(), at(1).toISOString());
-      assert.equal(row.readAt, null);
     }
   });
 
@@ -372,6 +371,59 @@ test('projections against PostgreSQL', async (t) => {
       );
     },
   );
+
+  await t.test('no mentions are stored for a deleted channel', async (st) => {
+    const f = fixture();
+    st.after(f.cleanup);
+    const serverId = f.server();
+    const channelId = f.channel();
+    const mentioned = f.user();
+
+    await trackServers(channelDeleted(serverId, channelId, at(1)));
+    const event = messageCreated(channelId, at(5), { serverId, mentions: [mentioned] });
+    await trackMessaging(event);
+
+    assert.equal(await prisma.mention.count({ where: { messageId: event.messageId } }), 0);
+  });
+
+  await t.test('no mentions are stored for a channel of a deleted server', async (st) => {
+    const f = fixture();
+    st.after(f.cleanup);
+    const serverId = f.server();
+    const mentioned = f.user();
+
+    await trackServers(serverDeleted(serverId, at(1)));
+    // Canal nuevo de un servidor ya borrado: nace con deleted_at.
+    const event = messageCreated(f.channel(), at(5), { serverId, mentions: [mentioned] });
+    await trackMessaging(event);
+
+    assert.equal(await prisma.mention.count({ where: { messageId: event.messageId } }), 0);
+  });
+
+  await t.test('no mentions are stored for a channel without a known server', async (st) => {
+    const f = fixture();
+    st.after(f.cleanup);
+    const event = messageCreated(f.channel(), at(5), { serverId: null, mentions: [f.user()] });
+
+    await trackMessaging(event);
+
+    assert.equal(await prisma.mention.count({ where: { messageId: event.messageId } }), 0);
+  });
+
+  await t.test('an older message of a live channel still stores its mentions', async (st) => {
+    const f = fixture();
+    st.after(f.cleanup);
+    const serverId = f.server();
+    const channelId = f.channel();
+    await trackMessaging(messageCreated(channelId, at(10), { serverId }));
+
+    // Sin serverId en el evento: se usa el del canal guardado.
+    const older = messageCreated(channelId, at(5), { serverId: null, mentions: [f.user()] });
+    assert.equal(await trackMessaging(older), 'applied');
+
+    const [row] = await prisma.mention.findMany({ where: { messageId: older.messageId } });
+    assert.equal(row?.serverId, serverId);
+  });
 
   await t.test('serverId is filled in when it arrives and never overwritten', async (st) => {
     const f = fixture();

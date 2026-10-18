@@ -94,6 +94,8 @@ test('consumers against real RabbitMQ and PostgreSQL', async (t) => {
       bucket: 202609,
       messageId: '6c3a1b40-9e7a-11f0-8de9-0242ac120002',
       authorId,
+      // Con servidor conocido: sin él no se guardan menciones (canal no notificable).
+      serverId: randomUUID(),
       content: 'no se persiste',
       mentions: [mentionedId],
       edited: false,

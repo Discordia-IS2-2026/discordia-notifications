@@ -43,10 +43,10 @@ export class ReadStatesController {
     if (!isUuid(channelId)) throw new BadRequestError('channelId must be a UUID');
     const userId = getUserId(req.headers);
     const { readAt } = parseAckReadState(await readJson(req));
-    const lastReadAt = await this.repository.ack(userId, channelId, readAt);
+    const { lastReadAt, mentionCount } = await this.repository.ack(userId, channelId, readAt);
     sendNoContent(res);
-    // Ya commiteado (sentencia única): el emit va después y no afecta el 204.
-    this.realtime.channelRead(userId, channelId.toLowerCase(), lastReadAt);
+    // Ya commiteado: el emit va después y no afecta el 204.
+    this.realtime.channelRead(userId, channelId.toLowerCase(), lastReadAt, mentionCount);
   }
 
   async ackAll(req: IncomingMessage, res: ServerResponse): Promise<void> {

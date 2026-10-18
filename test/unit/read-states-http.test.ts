@@ -20,6 +20,7 @@ type Call = [string, ...unknown[]];
 // Lo que "quedó guardado": distinto de lo pedido, como cuando el señalador ya
 // estaba más adelante. El evento tiene que llevar este valor, no el del request.
 const storedReadAt = new Date('2026-09-30T13:00:00.000Z');
+const remainingMentions = 1;
 const storedReadAllAt = new Date('2026-09-30T14:00:00.000Z');
 
 const fakeRepository = (rows: UnreadChannelRow[] = []) => {
@@ -31,7 +32,7 @@ const fakeRepository = (rows: UnreadChannelRow[] = []) => {
     },
     ack: async (userId, channelId, readAt) => {
       calls.push(['ack', userId, channelId, readAt.toISOString()]);
-      return storedReadAt;
+      return { lastReadAt: storedReadAt, mentionCount: remainingMentions };
     },
     ackAll: async (userId) => {
       calls.push(['ackAll', userId]);
@@ -105,18 +106,21 @@ test('GET /read-states groups the unread channels by server', async (t) => {
       channelId: channelA1,
       lastMessageId: timeuuid,
       lastMessageAt: new Date('2026-09-30T12:00:02.000Z'),
+      mentionCount: 2,
     },
     {
       serverId: serverA,
       channelId: channelA2,
       lastMessageId: timeuuid,
       lastMessageAt: new Date('2026-09-30T12:00:01.000Z'),
+      mentionCount: 0,
     },
     {
       serverId: serverB,
       channelId: channelB1,
       lastMessageId: timeuuid,
       lastMessageAt: new Date('2026-09-30T12:00:03.000Z'),
+      mentionCount: 1,
     },
   ];
   const { repository, calls } = fakeRepository(rows);
@@ -135,11 +139,13 @@ test('GET /read-states groups the unread channels by server', async (t) => {
             channelId: channelA1,
             lastMessageId: timeuuid,
             lastMessageAt: '2026-09-30T12:00:02.000Z',
+            mentionCount: 2,
           },
           {
             channelId: channelA2,
             lastMessageId: timeuuid,
             lastMessageAt: '2026-09-30T12:00:01.000Z',
+            mentionCount: 0,
           },
         ],
       },
@@ -150,6 +156,7 @@ test('GET /read-states groups the unread channels by server', async (t) => {
             channelId: channelB1,
             lastMessageId: timeuuid,
             lastMessageAt: '2026-09-30T12:00:03.000Z',
+            mentionCount: 1,
           },
         ],
       },
@@ -266,7 +273,7 @@ test('ack and ack-all emit read_state.updated with the stored value to the user 
       'emit',
       `user:${userId}`,
       'read_state.updated',
-      { channelId, lastReadAt: storedReadAt.toISOString() },
+      { channelId, lastReadAt: storedReadAt.toISOString(), mentionCount: remainingMentions },
     ],
     ['emit', `user:${userId}`, 'read_state.updated', { readAllAt: storedReadAllAt.toISOString() }],
   ]);
