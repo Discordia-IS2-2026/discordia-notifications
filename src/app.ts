@@ -45,6 +45,12 @@ export const createApp = ({ readiness, readStates, realtime }: AppDependencies):
         return;
       }
 
+      const directAckRoute = /^\/read-states\/directs\/([^/]+)\/ack\/?$/.exec(pathname);
+      if (directAckRoute) {
+        await readStatesController.ackDirect(req, res, directAckRoute[1]);
+        return;
+      }
+
       const ackRoute = /^\/read-states\/([^/]+)\/ack\/?$/.exec(pathname);
       if (ackRoute) {
         await readStatesController.ack(req, res, ackRoute[1]);

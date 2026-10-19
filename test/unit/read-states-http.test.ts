@@ -9,6 +9,7 @@ import { groupUnreadByServer } from '../../src/read-states/read-states.repositor
 import type {
   ReadStatesRepository,
   UnreadChannelRow,
+  UnreadDirectRow,
 } from '../../src/read-states/read-states.repository.js';
 import { createRealtimeNotifier } from '../../src/realtime/notifier.js';
 import type { RealtimeNotifier } from '../../src/realtime/notifier.js';
@@ -23,9 +24,21 @@ const storedReadAt = new Date('2026-09-30T13:00:00.000Z');
 const remainingMentions = 1;
 const storedReadAllAt = new Date('2026-09-30T14:00:00.000Z');
 
-const fakeRepository = (rows: UnreadChannelRow[] = []) => {
+const storedDirectReadAt = new Date('2026-09-30T15:00:00.000Z');
+const remainingDirects = 2;
+
+const fakeRepository = (
+  rows: UnreadChannelRow[] = [],
+  { directs = [] as UnreadDirectRow[], participant = true } = {},
+) => {
   const calls: Call[] = [];
   const repository: ReadStatesRepository = {
+    // Sin registrar en `calls`: GET /read-states siempre la pide junto a listUnread.
+    listUnreadDirects: async () => directs,
+    ackDirect: async (userId, conversationId, readAt) => {
+      calls.push(['ackDirect', userId, conversationId, readAt.toISOString()]);
+      return participant ? { lastReadAt: storedDirectReadAt, unreadCount: remainingDirects } : null;
+    },
     listUnread: async (userId) => {
       calls.push(['listUnread', userId]);
       return rows;
@@ -80,6 +93,7 @@ test('every read-states endpoint requires a valid x-user-id', async (t) => {
     ['/read-states', {}],
     ['/read-states/ack-all', { method: 'POST' }],
     [`/read-states/${channelId}/ack`, ackRequest({ lastMessageId: timeuuid })],
+    [`/read-states/directs/${channelId}/ack`, ackRequest({ lastMessageId: timeuuid })],
   ];
 
   for (const [path, init] of requests) {
@@ -161,6 +175,7 @@ test('GET /read-states groups the unread channels by server', async (t) => {
         ],
       },
     ],
+    directs: [],
   });
   assert.deepEqual(calls, [['listUnread', userId]]);
 });
@@ -168,7 +183,7 @@ test('GET /read-states groups the unread channels by server', async (t) => {
 test('GET /read-states answers { servers: [] } when nothing is unread', async (t) => {
   const base = await start(t, fakeRepository().repository);
   const response = await fetch(`${base}/read-states`, { headers: { 'x-user-id': userId } });
-  assert.deepEqual(await response.json(), { servers: [] });
+  assert.deepEqual(await response.json(), { servers: [], directs: [] });
   assert.deepEqual(groupUnreadByServer([]), []);
 });
 
@@ -362,6 +377,7 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
     '/livez',
     '/read-states',
     '/read-states/ack-all',
+    '/read-states/directs/{conversationId}/ack',
     '/read-states/{channelId}/ack',
     '/readyz',
   ]);
@@ -395,4 +411,104 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
     randomUUID(),
     new RegExp(spec.components.schemas.AckReadState.properties.lastMessageId.pattern),
   );
+});
+
+const conversationId = randomUUID();
+
+test('GET /read-states adds the unread DM conversations as `directs`', async (t) => {
+  const { repository } = fakeRepository([], {
+    directs: [
+      { conversationId, lastMessageAt: new Date('2026-10-20T12:05:00.000Z'), unreadCount: 3 },
+    ],
+  });
+  const base = await start(t, repository);
+
+  const response = await fetch(`${base}/read-states`, { headers: { 'x-user-id': userId } });
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    servers: [],
+    directs: [{ conversationId, lastMessageAt: '2026-10-20T12:05:00.000Z', unreadCount: 3 }],
+  });
+});
+
+test('POST /read-states/directs/:conversationId/ack stores the timeuuid and emits dm_read_state.updated', async (t) => {
+  const { repository, calls } = fakeRepository();
+  const { io, calls: emits } = fakeIo();
+  const base = await start(t, repository, createRealtimeNotifier(io, spyLogger().logger));
+
+  const response = await fetch(
+    `${base}/read-states/directs/${conversationId.toUpperCase()}/ack`,
+    ackRequest({ lastMessageId: timeuuid }),
+  );
+
+  assert.equal(response.status, 204);
+  assert.deepEqual(calls, [
+    ['ackDirect', userId, conversationId.toUpperCase(), '2026-09-30T12:34:56.789Z'],
+  ]);
+  assert.deepEqual(emits, [
+    [
+      'emit',
+      `user:${userId}`,
+      'dm_read_state.updated',
+      {
+        conversationId,
+        lastReadAt: storedDirectReadAt.toISOString(),
+        unreadCount: remainingDirects,
+      },
+    ],
+  ]);
+});
+
+test('POST /read-states/directs/:conversationId/ack is 404 for a non participant, without emitting', async (t) => {
+  const { repository } = fakeRepository([], { participant: false });
+  const { io, calls: emits } = fakeIo();
+  const base = await start(t, repository, createRealtimeNotifier(io, spyLogger().logger));
+  const path = `/read-states/directs/${conversationId}/ack`;
+
+  await assertProblemDetails(await fetch(base + path, ackRequest({ lastMessageId: timeuuid })), {
+    status: 404,
+    detail: 'conversation not found',
+    instance: path,
+  });
+  assert.deepEqual(emits, []);
+});
+
+test('POST /read-states/directs/:conversationId/ack validates conversationId, method and body', async (t) => {
+  const { repository, calls } = fakeRepository();
+  const base = await start(t, repository);
+
+  await assertProblemDetails(
+    await fetch(
+      `${base}/read-states/directs/not-a-uuid/ack`,
+      ackRequest({ lastMessageId: timeuuid }),
+    ),
+    { status: 400, detail: 'conversationId must be a UUID' },
+  );
+  await assertProblemDetails(
+    await fetch(
+      `${base}/read-states/directs/${conversationId}/ack`,
+      ackRequest({ lastMessageId: randomUUID() }),
+    ),
+    { status: 400 },
+  );
+  const get = await fetch(`${base}/read-states/directs/${conversationId}/ack`, {
+    headers: { 'x-user-id': userId },
+  });
+  assert.equal(get.status, 405);
+  assert.equal(get.headers.get('allow'), 'POST');
+  assert.deepEqual(calls, []);
+});
+
+test('a failing dm_read_state.updated emit does not change the 204', async (t) => {
+  const { repository } = fakeRepository();
+  const { io } = fakeIo({ fail: true });
+  const base = await start(t, repository, createRealtimeNotifier(io, spyLogger().logger));
+
+  const response = await fetch(
+    `${base}/read-states/directs/${conversationId}/ack`,
+    ackRequest({ lastMessageId: timeuuid }),
+  );
+
+  assert.equal(response.status, 204);
 });

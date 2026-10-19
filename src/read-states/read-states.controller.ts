@@ -1,12 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-import { BadRequestError, MethodNotAllowedError } from '../http/errors.js';
+import { BadRequestError, MethodNotAllowedError, NotFoundError } from '../http/errors.js';
 import { getUserId, isUuid } from '../http/identity.js';
 import { readJson, sendJson } from '../http/json.js';
 import { noopNotifier } from '../realtime/notifier.js';
 import type { RealtimeNotifier } from '../realtime/notifier.js';
 import { parseAckReadState } from './ack-read-state.dto.js';
-import { groupUnreadByServer } from './read-states.repository.js';
+import { groupUnreadByServer, toUnreadDirects } from './read-states.repository.js';
 import type { ReadStatesRepository } from './read-states.repository.js';
 
 const sendNoContent = (res: ServerResponse): void => {
@@ -28,9 +28,16 @@ export class ReadStatesController {
   async list(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== 'GET') throw new MethodNotAllowedError(['GET']);
     const userId = getUserId(req.headers);
-    const rows = await this.repository.listUnread(userId);
+    const [rows, directs] = await Promise.all([
+      this.repository.listUnread(userId),
+      this.repository.listUnreadDirects(userId),
+    ]);
     res.setHeader('Cache-Control', 'private, no-store');
-    sendJson(res, 200, { servers: groupUnreadByServer(rows) });
+    // `servers` no cambia; `directs` se agrega al lado (compatibilidad).
+    sendJson(res, 200, {
+      servers: groupUnreadByServer(rows),
+      directs: toUnreadDirects(directs),
+    });
   }
 
   /** No chequea membresía: solo mueve el señalador del propio usuario. */
@@ -47,6 +54,27 @@ export class ReadStatesController {
     sendNoContent(res);
     // Ya commiteado: el emit va después y no afecta el 204.
     this.realtime.channelRead(userId, channelId.toLowerCase(), lastReadAt, mentionCount);
+  }
+
+  /** Ack de una conversación de DM. Solo sus participantes: si no, 404. */
+  async ackDirect(
+    req: IncomingMessage,
+    res: ServerResponse,
+    conversationId: string | undefined,
+  ): Promise<void> {
+    if (req.method !== 'POST') throw new MethodNotAllowedError(['POST']);
+    if (!isUuid(conversationId)) throw new BadRequestError('conversationId must be a UUID');
+    const userId = getUserId(req.headers);
+    const { readAt } = parseAckReadState(await readJson(req));
+    const result = await this.repository.ackDirect(userId, conversationId, readAt);
+    if (!result) throw new NotFoundError('conversation not found');
+    sendNoContent(res);
+    this.realtime.directRead(
+      userId,
+      conversationId.toLowerCase(),
+      result.lastReadAt,
+      result.unreadCount,
+    );
   }
 
   async ackAll(req: IncomingMessage, res: ServerResponse): Promise<void> {

@@ -7,7 +7,11 @@ import {
   projectServersEvent,
 } from '../../src/consumers/event-processor.js';
 import type { TransactionalDb } from '../../src/consumers/event-processor.js';
-import type { MessageCreatedEvent, ServersEvent } from '../../src/events/schemas.js';
+import type {
+  DmCreatedEvent,
+  MessageCreatedEvent,
+  ServersEvent,
+} from '../../src/events/schemas.js';
 import type { ChannelRow, Tx } from '../../src/projections/projections.js';
 import { createRealtimeNotifier } from '../../src/realtime/notifier.js';
 import type { RealtimeEffect, RealtimeNotifier } from '../../src/realtime/notifier.js';
@@ -499,5 +503,109 @@ test('a failing emit does not change the outcome', async () => {
   assert.deepEqual(
     entries.map(([level, context]) => [level, context.event]),
     [['warn', 'server.closed']],
+  );
+});
+
+const dm = (overrides: Partial<DmCreatedEvent> = {}): DmCreatedEvent => ({
+  eventId: randomUUID(),
+  type: 'dm.created',
+  conversationId: randomUUID(),
+  messageId: randomUUID(),
+  senderId: randomUUID(),
+  recipientId: randomUUID(),
+  createdAt: new Date('2026-10-20T12:00:00.000Z'),
+  ...overrides,
+});
+
+test('dm.created upserts the conversation, advances the sender and stores the recipient row', async () => {
+  const event = dm();
+  const senderReadAt = event.createdAt;
+  // conversación (1), señalador del remitente (fila devuelta), DM recibido (1),
+  // y lo que le queda sin leer al remitente.
+  const fake = fakeTx([1, 1], [[{ lastReadAt: senderReadAt }], [{ unreadCount: 2 }]]);
+
+  const { changed, effects } = await projectMessagingEvent(fake.tx, event);
+
+  assert.equal(changed, 3);
+  assert.match(
+    fake.statements[0] ?? '',
+    /INSERT INTO direct_conversations AS dc .* LEAST\(.* GREATEST\(.* last_message_at = EXCLUDED.last_message_at WHERE dc.last_message_at < EXCLUDED.last_message_at/,
+  );
+  assert.match(
+    fake.statements[1] ?? '',
+    /INSERT INTO direct_read_states AS r .* GREATEST\(r.last_read_at/,
+  );
+  assert.match(
+    fake.statements[2] ?? '',
+    /INSERT INTO direct_inbox .* ON CONFLICT \(recipient_id, message_id\) DO NOTHING/,
+  );
+  // La cuenta del remitente es el fragmento unreadDirects (el fake solo ve el "?").
+  assert.equal(fake.statements.length, 4);
+  // Sin lock: ningún pg_advisory_xact_lock.
+  assert.equal(
+    fake.statements.some((statement) => /pg_advisory/.test(statement)),
+    false,
+  );
+  assert.deepEqual(effects, [
+    {
+      type: 'dm.activity',
+      userId: event.recipientId,
+      conversationId: event.conversationId,
+      senderId: event.senderId,
+      messageId: event.messageId,
+      createdAt: event.createdAt,
+    },
+    {
+      type: 'dm.read',
+      userId: event.senderId,
+      conversationId: event.conversationId,
+      lastReadAt: senderReadAt,
+      unreadCount: 2,
+    },
+  ]);
+});
+
+test('dm.created without a new recipient row does not announce dm.activity', async () => {
+  // Mismo messageId con otro eventId: la fila ya estaba y nada avanzó.
+  const fake = fakeTx([0, 0], [[]]);
+
+  const { changed, effects } = await projectMessagingEvent(fake.tx, dm());
+
+  assert.equal(changed, 0);
+  assert.deepEqual(effects, []);
+  // Sin avance del remitente, no se recalcula su cuenta.
+  assert.equal(fake.statements.length, 3);
+});
+
+test('an older dm.created still delivers the DM, without moving the conversation', async () => {
+  const fake = fakeTx([0, 1], [[]]);
+
+  const { changed, effects } = await projectMessagingEvent(fake.tx, dm());
+
+  assert.equal(changed, 1);
+  assert.deepEqual(
+    effects.map((effect) => effect.type),
+    ['dm.activity'],
+  );
+});
+
+test('a duplicated dm.created eventId is not projected again', async () => {
+  const { notifier, published } = recordingNotifier();
+  const process = createEventProcessor(fakeDb(fakeTx([0])), projectMessagingEvent, notifier);
+
+  assert.equal(await process(dm()), 'duplicate');
+  assert.deepEqual(published, []);
+});
+
+test('message.created still goes through the channel projection', async () => {
+  const event = messageCreated();
+  const fake = fakeTx([0], [[channelRow(event, { serverId: null })]]);
+
+  await projectMessagingEvent(fake.tx, event);
+
+  assert.match(fake.statements[0] ?? '', /INSERT INTO channels AS c/);
+  assert.equal(
+    fake.statements.some((statement) => /direct_/.test(statement)),
+    false,
   );
 });

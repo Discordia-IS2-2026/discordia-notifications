@@ -13,7 +13,8 @@ src/
   http/                    errores HttpError, Problem Details, sendJson/readJson, withHttpHandling,
                            identity.ts (x-user-id, igual que discordia-servers)
   docs/                    openapi.ts (contrato) y routes.ts (/openapi.json y Swagger UI en /docs)
-  read-states/             API REST: controller, dto del ack, repository (SQL) y timeuuid.ts
+  read-states/             API REST: controller, dto del ack, repository (SQL), timeuuid.ts y
+                           unread-directs.ts (definición única de "DM sin leer")
   health/                  liveness.ts y readiness.ts (no comparten código), dependency-checks.ts
   infra/database/prisma.ts PrismaClient con @prisma/adapter-pg
   infra/rabbitmq/          connection.ts (reconexión + setups) y topology.ts (cola + DLQ)
@@ -62,6 +63,14 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
   de lectura del canal alcanza su `created_at` (`mentionCount` en `GET /read-states` y
   en `read_state.updated`). Solo se insertan en canales vivos (`isLiveChannel`, la misma
   condición que `channel.activity`).
+- DMs (`dm.created`): una conversación es un "canal sin servidor", en tablas propias
+  (`direct_conversations`, `direct_read_states`, `direct_inbox`); no tocan `read_states`
+  ni `channels`. "DM sin leer" se define solo en `unreadDirects`
+  (`src/read-states/unread-directs.ts`): `created_at > GREATEST(last_read_at,
+read_all_at)`, sin joined_at. De messaging solo se consume `dm.created`: `dm.updated`,
+  `dm.deleted` y `dm.reaction.*` traen content y no se enlazan. Eventos con participantes
+  que no coinciden con la conversación guardada no cambian nada. Sin lock por
+  conversación: no hay invariante entre tablas (ver docs/adr/ADR-0002-dm-notifications.md).
 - `/livez` no toca dependencias. `/readyz` verifica PostgreSQL, RabbitMQ y Redis con
   timeout, y nombra en el 503 la dependencia que falla.
 - RabbitMQ:

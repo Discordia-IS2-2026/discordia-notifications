@@ -261,3 +261,73 @@ for (const [name, overrides, reason] of invalidMessagingCases) {
     }
   });
 }
+
+const dmCreated = (overrides: Record<string, unknown> = {}) => ({
+  eventId: randomUUID(),
+  type: 'dm.created',
+  conversationId: randomUUID(),
+  messageId,
+  senderId: userId,
+  recipientId: randomUUID(),
+  createdAt: '2026-10-20T12:00:00.000Z',
+  ...overrides,
+});
+
+test('parses dm.created with exactly the contract fields', () => {
+  const body = dmCreated();
+
+  const result = parseMessagingEvent('dm.created', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event, {
+    eventId: body.eventId,
+    type: 'dm.created',
+    conversationId: body.conversationId,
+    messageId,
+    senderId: userId,
+    recipientId: body.recipientId,
+    createdAt: new Date('2026-10-20T12:00:00.000Z'),
+  });
+});
+
+test('dm.created drops content and any extra field', () => {
+  const result = parseMessagingEvent(
+    'dm.created',
+    json(dmCreated({ content: 'texto privado', message: { content: 'x' }, edited: false })),
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal('content' in result.event, false);
+  assert.equal('message' in result.event, false);
+  assert.equal('edited' in result.event, false);
+});
+
+test('dm.created with senderId === recipientId is rejected (case-insensitive)', () => {
+  const result = parseMessagingEvent(
+    'dm.created',
+    json(dmCreated({ senderId: userId, recipientId: userId.toUpperCase() })),
+  );
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.reason, /recipientId: custom/);
+});
+
+test('dm.created without a required field or with a bad timestamp is rejected', () => {
+  for (const field of ['conversationId', 'messageId', 'senderId', 'recipientId', 'createdAt']) {
+    const body: Record<string, unknown> = dmCreated();
+    delete body[field];
+    assert.equal(parseMessagingEvent('dm.created', json(body)).ok, false, field);
+  }
+  assert.equal(parseMessagingEvent('dm.created', json(dmCreated({ createdAt: 'ayer' }))).ok, false);
+});
+
+test('other DM events are unknown to the messaging parser (they carry content)', () => {
+  for (const type of ['dm.updated', 'dm.deleted', 'dm.reaction.added', 'dm.reaction.removed']) {
+    const result = parseMessagingEvent(type, json(dmCreated({ type })));
+    assert.equal(result.ok, false, type);
+    if (!result.ok) assert.match(result.reason, /unknown event type/);
+  }
+});

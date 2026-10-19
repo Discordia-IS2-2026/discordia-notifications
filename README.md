@@ -4,10 +4,11 @@ Responsabilidad: Notificaciones in-app y push a partir de eventos de RabbitMQ, n
 
 **Estado:** consume eventos de `discordia-servers` y `discordia-messaging` y mantiene en
 PostgreSQL la proyección para calcular los "no leídos": membresías, última actividad por
-canal y señaladores de lectura. Expone la API REST de read-states (`/read-states`),
-`/livez`, `/readyz`, la documentación OpenAPI (`/docs`) y un Socket.IO autenticado que
-emite en tiempo real la actividad de los canales (`channel.activity`), las menciones
-(`mention.received`) y los cambios de lectura (`read_state.updated`).
+canal y por conversación de mensajes directos (DMs), y señaladores de lectura. Expone la
+API REST de read-states (`/read-states`), `/livez`, `/readyz`, la documentación OpenAPI
+(`/docs`) y un Socket.IO autenticado que emite en tiempo real la actividad de los canales
+(`channel.activity`) y de los DMs (`dm.activity`), las menciones (`mention.received`) y
+los cambios de lectura (`read_state.updated`, `dm_read_state.updated`).
 
 **Stack:** Node.js 24 · TypeScript (ESM) · PostgreSQL + Prisma 7 · RabbitMQ (amqplib) ·
 Socket.IO + Redis adapter · pino.
@@ -91,11 +92,16 @@ Contrato completo en `GET /openapi.json` y Swagger UI en `http://localhost:4040/
   `/readyz`, `/openapi.json` y `/docs` no lo requieren.
 - **Errores:** Problem Details (`application/problem+json`).
 
-| Endpoint                           | Qué hace                                                                                                                                                                 |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /read-states`                 | Canales sin leer del usuario, agrupados por servidor: `{ "servers": [{ "serverId", "channels": [{ "channelId", "lastMessageId", "lastMessageAt", "mentionCount" }] }] }` |
-| `POST /read-states/:channelId/ack` | Body `{ "lastMessageId": "<timeuuid>" }`. Mueve el señalador del canal hasta el timestamp del timeuuid (recortado a `now()`). Nunca retrocede. 204                       |
-| `POST /read-states/ack-all`        | Marca todo como leído hasta `now()`. 204                                                                                                                                 |
+| Endpoint                                        | Qué hace                                                                                                                                                                 |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /read-states`                              | Canales sin leer del usuario, agrupados por servidor: `{ "servers": [{ "serverId", "channels": [{ "channelId", "lastMessageId", "lastMessageAt", "mentionCount" }] }] }` |
+| `POST /read-states/:channelId/ack`              | Body `{ "lastMessageId": "<timeuuid>" }`. Mueve el señalador del canal hasta el timestamp del timeuuid (recortado a `now()`). Nunca retrocede. 204                       |
+| `POST /read-states/directs/:conversationId/ack` | Igual que el ack de canal, para una conversación de DM. Solo participantes: si no, 404. 204                                                                              |
+| `POST /read-states/ack-all`                     | Marca todo como leído hasta `now()`, canales y DMs. 204                                                                                                                  |
+
+`GET /read-states` también trae `"directs": [{ "conversationId", "lastMessageAt",
+"unreadCount" }]`: las conversaciones de DM con mensajes recibidos sin leer, de la más
+reciente a la más vieja. `servers` no cambia.
 
 Un canal está **sin leer** si
 `last_message_at > GREATEST(last_read_at, read_all_at, joined_at)`, con cada NULL como
@@ -139,7 +145,11 @@ curl -i -X POST http://localhost:4040/read-states/ack-all -H "x-user-id: $USER_I
     Lleva `{ serverId, channelId, messageId, authorId, createdAt }`, nunca el contenido.
   - `read_state.updated` → `user:{userId}`: después de un ack
     (`{ channelId, lastReadAt, mentionCount }`) o de un ack-all (`{ readAllAt }`), con el
-    valor efectivo guardado.
+    valor efectivo guardado. El ack-all también deja leídos los DMs.
+  - `dm.activity` → `user:{recipientId}`: un DM nuevo. Lleva
+    `{ conversationId, senderId, messageId, createdAt }`, nunca el contenido.
+  - `dm_read_state.updated` → `user:{userId}`: el punto de lectura de una conversación
+    avanzó (ack de DM o un DM propio). Lleva `{ conversationId, lastReadAt, unreadCount }`.
 - Los emits van después del commit. Si fallan, se loguea un `warn` y no afectan el ack
   a RabbitMQ ni la respuesta HTTP. Son avisos: el cliente reconcilia con
   `GET /read-states` al (re)conectar.
@@ -157,6 +167,8 @@ const socket = io('http://localhost:4040', {
 socket.on('channel.activity', (event) => console.log('activity', event));
 socket.on('mention.received', (event) => console.log('mention', event));
 socket.on('read_state.updated', (event) => console.log('read', event));
+socket.on('dm.activity', (event) => console.log('dm', event));
+socket.on('dm_read_state.updated', (event) => console.log('dm read', event));
 ```
 
 > A través del gateway (`http://localhost:3000`), el token tiene que ir **también en la
@@ -176,29 +188,38 @@ socket.on('read_state.updated', (event) => console.log('read', event));
   [`docs/contracts/consumed-events.md`](docs/contracts/consumed-events.md)):
   - `discordia-notifications.servers` ← `discordia.servers`: `membership.added`,
     `membership.revoked`, `server.deleted` y `channel.deleted`.
-  - `discordia-notifications.messaging` ← `discordia.messaging`: `message.created`.
+  - `discordia-notifications.messaging` ← `discordia.messaging`: `message.created` y
+    `dm.created`. No se enlazan `dm.updated`, `dm.deleted` ni `dm.reaction.*`: traen el
+    contenido del mensaje.
 - Cada evento se aplica en una transacción junto con su `eventId` en `processed_events`
   (idempotencia), y se ackea después del commit. Los eventos inválidos van directo a la
   DLQ. Los fallos transitorios se reintentan 3 veces con backoff y después van a la DLQ.
 
 ## Modelo de datos
 
-| Tabla                | Qué guarda                                                                                                                  |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `processed_events`   | `eventId` ya aplicados (deduplicación de entregas repetidas)                                                                |
-| `server_memberships` | Membresías por usuario y servidor. `left_at` NULL = miembro activo; `occurred_at` = timestamp del último evento aplicado    |
-| `deleted_servers`    | Servidores borrados: un `membership.added` tardío no los revive                                                             |
-| `channels`           | Último mensaje por canal (`last_message_id`/`last_message_at`), `server_id` (cuando se conoce) y lápida `deleted_at`        |
-| `read_states`        | Hasta cuándo leyó cada usuario cada canal (`last_read_at`): lo mueven los acks y los mensajes propios                       |
-| `user_settings`      | Preferencias por usuario; hoy solo `read_all_at` ("marcar todo como leído")                                                 |
-| `mentions`           | Una fila por usuario mencionado y mensaje (PK `(user_id, message_id)`), solo en canales vivos. Sin estado de lectura propio |
+| Tabla                  | Qué guarda                                                                                                                  |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `processed_events`     | `eventId` ya aplicados (deduplicación de entregas repetidas)                                                                |
+| `server_memberships`   | Membresías por usuario y servidor. `left_at` NULL = miembro activo; `occurred_at` = timestamp del último evento aplicado    |
+| `deleted_servers`      | Servidores borrados: un `membership.added` tardío no los revive                                                             |
+| `channels`             | Último mensaje por canal (`last_message_id`/`last_message_at`), `server_id` (cuando se conoce) y lápida `deleted_at`        |
+| `read_states`          | Hasta cuándo leyó cada usuario cada canal (`last_read_at`): lo mueven los acks y los mensajes propios                       |
+| `user_settings`        | Preferencias por usuario; hoy solo `read_all_at` ("marcar todo como leído")                                                 |
+| `mentions`             | Una fila por usuario mencionado y mensaje (PK `(user_id, message_id)`), solo en canales vivos. Sin estado de lectura propio |
+| `direct_conversations` | Conversación de DM: los dos participantes (ordenados) y `last_message_at`, que solo avanza                                  |
+| `direct_read_states`   | Hasta cuándo leyó cada participante cada conversación: lo mueven el ack de DM y los DMs propios                             |
+| `direct_inbox`         | Un DM recibido por fila (PK `(recipient_id, message_id)`). Sin estado de lectura propio                                     |
 
 Un canal tiene no leídos para un usuario cuando
 `channels.last_message_at > GREATEST(read_states.last_read_at, user_settings.read_all_at,
 server_memberships.joined_at)` (ver [API REST](#api-rest-read-states)). Una mención
 está sin leer con la misma regla, comparando su `created_at` contra ese mismo punto de
 lectura: un ack o un ack-all que lo supera la marca leída (`mentionCount` en
-`GET /read-states`). Los eventos pueden
+`GET /read-states`). Un DM está sin leer si su `created_at > GREATEST(
+direct_read_states.last_read_at, user_settings.read_all_at)` (no hay fecha de ingreso:
+el primer DM ya cuenta); `unreadCount` es la cantidad. Los bloqueos de DM no publican
+evento: los DMs no leídos anteriores a un bloqueo siguen contando hasta que se lee la
+conversación ([ADR 0002](docs/adr/ADR-0002-dm-notifications.md)). Los eventos pueden
 llegar duplicados y fuera de orden: cada regla compara timestamps de dominio y nunca
 retrocede.
 

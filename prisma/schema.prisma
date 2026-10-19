@@ -97,3 +97,43 @@ model Mention {
   @@index([userId, channelId, createdAt])
   @@map("mentions")
 }
+
+/// Conversación de mensajes directos (dm.created de discordia-messaging): siempre
+/// dos participantes fijos, guardados ordenados (first_user_id < second_user_id).
+/// last_message_at solo avanza (GREATEST): un evento viejo que llega tarde no lo
+/// retrocede. Es el "canal sin servidor" de los DMs.
+model DirectConversation {
+  conversationId String   @id @map("conversation_id") @db.Uuid
+  firstUserId    String   @map("first_user_id") @db.Uuid
+  secondUserId   String   @map("second_user_id") @db.Uuid
+  lastMessageAt  DateTime @map("last_message_at") @db.Timestamptz(6)
+
+  @@map("direct_conversations")
+}
+
+/// Punto de lectura de cada participante en cada conversación: lo mueven el ack
+/// de DM y los mensajes propios. Separado de read_states (canales) a propósito.
+model DirectReadState {
+  userId         String   @map("user_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  lastReadAt     DateTime @map("last_read_at") @db.Timestamptz(6)
+
+  @@id([userId, conversationId])
+  @@map("direct_read_states")
+}
+
+/// Un DM recibido: una fila por (destinatario, mensaje), idempotente por la PK.
+/// Sin estado de lectura propio: está sin leer si created_at >
+/// GREATEST(direct_read_states.last_read_at, user_settings.read_all_at).
+/// Índice (recipient_id, conversation_id, created_at): unreadCount por conversación.
+model DirectInboxMessage {
+  recipientId    String   @map("recipient_id") @db.Uuid
+  messageId      String   @map("message_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  senderId       String   @map("sender_id") @db.Uuid
+  createdAt      DateTime @map("created_at") @db.Timestamptz(6)
+
+  @@id([recipientId, messageId])
+  @@index([recipientId, conversationId, createdAt])
+  @@map("direct_inbox")
+}

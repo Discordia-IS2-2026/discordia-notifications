@@ -11,4 +11,10 @@ export const unusedReadStates: ReadStatesRepository = {
   ackAll: async () => {
     throw new Error('read-states repository must not be used here');
   },
+  listUnreadDirects: async () => {
+    throw new Error('read-states repository must not be used here');
+  },
+  ackDirect: async () => {
+    throw new Error('read-states repository must not be used here');
+  },
 };

@@ -1,5 +1,9 @@
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
+import { unreadDirects } from './unread-directs.js';
+import type { UnreadDirectRow } from './unread-directs.js';
+
+export type { UnreadDirectRow } from './unread-directs.js';
 
 export type ReadStatesDb = Pick<PrismaClient, '$queryRaw' | '$executeRaw'>;
 
@@ -19,6 +23,13 @@ export interface AckResult {
   mentionCount: number;
 }
 
+export interface DirectAckResult {
+  /** last_read_at efectivo que quedó guardado en la conversación. */
+  lastReadAt: Date;
+  /** DMs de la conversación que siguen sin leer después del ack. */
+  unreadCount: number;
+}
+
 export interface ReadStatesRepository {
   /** Canales sin leer del usuario, ordenados por servidor y actividad (más reciente primero). */
   listUnread(userId: string): Promise<UnreadChannelRow[]>;
@@ -28,8 +39,19 @@ export interface ReadStatesRepository {
    * siguen sin leer en el canal.
    */
   ack(userId: string, channelId: string, readAt: Date): Promise<AckResult>;
-  /** Marca todo como leído hasta now(); nunca retrocede. Devuelve el read_all_at guardado. */
+  /**
+   * Marca todo como leído hasta now(), canales y DMs; nunca retrocede. Devuelve
+   * el read_all_at guardado.
+   */
   ackAll(userId: string): Promise<Date>;
+  /** Conversaciones de DM sin leer del usuario, de la más reciente a la más vieja. */
+  listUnreadDirects(userId: string): Promise<UnreadDirectRow[]>;
+  /**
+   * Avanza el punto de lectura del usuario en la conversación a min(readAt,
+   * now()); nunca retrocede. null si el usuario no es participante (o la
+   * conversación no existe).
+   */
+  ackDirect(userId: string, conversationId: string, readAt: Date): Promise<DirectAckResult | null>;
 }
 
 const requireRow = <T>(row: T | undefined): T => {
@@ -125,6 +147,35 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
     `;
     return requireRow(row).readAllAt;
   },
+
+  listUnreadDirects: (userId) =>
+    db.$queryRaw<UnreadDirectRow[]>`
+      ${unreadDirects(userId)}
+      ORDER BY dc.last_message_at DESC, dc.conversation_id
+    `,
+
+  ackDirect: async (userId, conversationId, readAt) => {
+    // Upsert solo si es participante: sin fila devuelta, no lo es (o no existe).
+    const [row] = await db.$queryRaw<Array<{ lastReadAt: Date }>>`
+      INSERT INTO direct_read_states AS r (user_id, conversation_id, last_read_at)
+      SELECT ${userId}::uuid, ${conversationId}::uuid, LEAST(${readAt}::timestamptz, now())
+      WHERE EXISTS (
+        SELECT 1 FROM direct_conversations
+        WHERE conversation_id = ${conversationId}::uuid
+          AND ${userId}::uuid IN (first_user_id, second_user_id)
+      )
+      ON CONFLICT (user_id, conversation_id) DO UPDATE SET
+        last_read_at = GREATEST(r.last_read_at, EXCLUDED.last_read_at)
+      RETURNING r.last_read_at AS "lastReadAt"
+    `;
+    if (!row) return null;
+    // Como en el ack de canal: una conversación que dejó de estar sin leer no
+    // aparece y le quedan 0.
+    const [remaining] = await db.$queryRaw<UnreadDirectRow[]>`
+      ${unreadDirects(userId, conversationId)}
+    `;
+    return { lastReadAt: row.lastReadAt, unreadCount: remaining?.unreadCount ?? 0 };
+  },
 });
 
 export interface UnreadServer {
@@ -155,3 +206,17 @@ export const groupUnreadByServer = (rows: readonly UnreadChannelRow[]): UnreadSe
   }
   return [...servers.values()];
 };
+
+export interface UnreadDirect {
+  conversationId: string;
+  lastMessageAt: string;
+  unreadCount: number;
+}
+
+/** Filas de unreadDirects en la forma de `directs` de GET /read-states. */
+export const toUnreadDirects = (rows: readonly UnreadDirectRow[]): UnreadDirect[] =>
+  rows.map((row) => ({
+    conversationId: row.conversationId,
+    lastMessageAt: row.lastMessageAt.toISOString(),
+    unreadCount: row.unreadCount,
+  }));
