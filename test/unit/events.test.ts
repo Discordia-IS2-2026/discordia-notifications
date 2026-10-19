@@ -240,6 +240,18 @@ test('message.created accepts mentionedRoles and fan-out keeps using mentions', 
   assert.equal('mentionedRoles' in result.event, false);
 });
 
+test('message.created accepts mentionsEveryone and fan-out keeps using expanded mentions (CA3)', () => {
+  const mentioned = randomUUID();
+  const body = messageCreated({ mentions: [mentioned], mentionsEveryone: true });
+
+  const result = parseMessagingEvent('message.created', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event.mentions, [mentioned]);
+  assert.equal(result.event.mentionsEveryone, true);
+});
+
 test('message.created defaults mentions to [] when messaging does not send it', () => {
   const result = parseMessagingEvent('message.created', json(messageCreated()));
   assert.equal(result.ok && result.event.mentions.length, 0);

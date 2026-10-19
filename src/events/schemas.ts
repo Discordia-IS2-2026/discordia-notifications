@@ -57,6 +57,10 @@ export const messageCreatedSchema = z.object({
   // Ids ya validados por messaging contra los miembros del servidor. Un messaging
   // sin actualizar no lo manda: default [] (ver docs/contracts/consumed-events.md).
   mentions: z.array(id).default([]),
+  // CA3: messaging lo manda cuando @everyone fue aceptado. El fan-out ya usa
+  // `mentions` expandido; se declara para documentar el contrato y validar el
+  // tipo si viene. Un messaging viejo no lo manda (optional).
+  mentionsEveryone: z.boolean().optional(),
   // Messaging lo publica cuando su chequeo de membresía lo devuelve; sigue siendo
   // opcional (un evento sin él se aplica igual, sin atribuir el canal a un servidor).
   serverId: id.nullish(),
