@@ -225,6 +225,21 @@ test('message.created keeps mentions as a structured list and drops content', ()
   assert.equal('content' in result.event, false);
 });
 
+test('message.created accepts mentionedRoles and fan-out keeps using mentions', () => {
+  // CA2: messaging expande el rol a sus miembros en `mentions`; notifications no
+  // necesita el rol para el fan-out y lo descarta al parsear (no se persiste).
+  const mentioned = randomUUID();
+  const role = randomUUID();
+  const body = messageCreated({ mentions: [mentioned], mentionedRoles: [role] });
+
+  const result = parseMessagingEvent('message.created', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event.mentions, [mentioned]);
+  assert.equal('mentionedRoles' in result.event, false);
+});
+
 test('message.created defaults mentions to [] when messaging does not send it', () => {
   const result = parseMessagingEvent('message.created', json(messageCreated()));
   assert.equal(result.ok && result.event.mentions.length, 0);

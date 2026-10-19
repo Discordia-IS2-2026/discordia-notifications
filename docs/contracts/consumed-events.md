@@ -99,10 +99,13 @@ Evento plano, sin envoltura (`publishEvent` en
 - **Campos usados:** `eventId`, `channelId`, `messageId` (timeuuid), `authorId`,
   `createdAt`, `mentions` (opcional: `[]` si no hay) y `serverId` (messaging lo publica
   cuando su chequeo de membresía lo devuelve; sigue siendo opcional).
-- **Campos ignorados:** `bucket`, `edited`, `deleted` y `clientMsgId`. **`content`**
+- **Campos ignorados:** `bucket`, `edited`, `deleted`, `mentionedRoles` y `clientMsgId`. **`content`**
   se descarta al parsear: no se persiste ni se loguea.<br>
   `mentions` son ids ya validados por messaging contra los miembros del servidor: es un
-  dato estructurado, no el `content`, así que sí se consume.
+  dato estructurado, no el `content`, así que sí se consume. Con CA2 (mención a roles),
+  `mentions` ya viene **expandido** con los miembros de los roles aceptados, así que el
+  fan-out de abajo no cambia; `mentionedRoles` (los ids de roles) se descarta porque la
+  notificación es por usuario y no necesita metadata del rol.
 - **Efecto:**
   - Upsert en `channels`: `last_message_id` y `last_message_at` se actualizan solo si
     `createdAt` es posterior al `last_message_at` existente (o si es NULL).
