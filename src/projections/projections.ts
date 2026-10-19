@@ -1,6 +1,9 @@
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { unreadDirects } from '../read-states/unread-directs.js';
+import type { UnreadDirectRow } from '../read-states/unread-directs.js';
 import type {
   ChannelDeletedEvent,
+  DmCreatedEvent,
   MembershipAddedEvent,
   MembershipRevokedEvent,
   MessageCreatedEvent,
@@ -275,4 +278,94 @@ const applyMentionsIfLive = async (
 
   const userIds = await applyMentions(tx, event, channel.serverId);
   return userIds.length > 0 ? { serverId: channel.serverId, userIds } : null;
+};
+
+export interface DmCreatedResult {
+  /** Filas cambiadas (conversación + señalador del remitente + DM recibido): 0 = tardío o repetido. */
+  changed: number;
+  /** true si se guardó la fila del destinatario: es un DM nuevo para él. */
+  delivered: boolean;
+  /** Si el DM avanzó el punto de lectura del remitente: cómo quedó y lo que le queda sin leer. */
+  senderRead: { lastReadAt: Date; unreadCount: number } | null;
+}
+
+/**
+ * La conversación guardada con exactamente estos dos participantes. Messaging
+ * deriva conversationId del par, así que no coincidir es un evento inconsistente:
+ * no se le guarda nada a nadie.
+ */
+const sameParticipants = (conversationId: string, senderId: string, recipientId: string) =>
+  Prisma.sql`EXISTS (
+    SELECT 1 FROM direct_conversations
+    WHERE conversation_id = ${conversationId}::uuid
+      AND first_user_id = LEAST(${senderId}::uuid, ${recipientId}::uuid)
+      AND second_user_id = GREATEST(${senderId}::uuid, ${recipientId}::uuid)
+  )`;
+
+/**
+ * dm.created, con el mismo patrón que applyMessageCreated (una conversación es
+ * un "canal sin servidor"):
+ * - upsert de la conversación: last_message_at solo avanza (soporta desorden);
+ * - el remitente avanza su propio punto de lectura (su DM no le queda sin leer);
+ * - una fila en direct_inbox para el destinatario, idempotente por
+ *   (recipient_id, message_id).
+ *
+ * Sin lock: a diferencia de los eventos de servidor, no hay un invariante entre
+ * tablas que proteger, y cada sentencia es un upsert atómico de una fila.
+ */
+export const applyDmCreated = async (
+  tx: Tx,
+  { conversationId, messageId, senderId, recipientId, createdAt }: DmCreatedEvent,
+): Promise<DmCreatedResult> => {
+  const conversationChanges = await tx.$executeRaw`
+    INSERT INTO direct_conversations AS dc
+      (conversation_id, first_user_id, second_user_id, last_message_at)
+    VALUES (
+      ${conversationId}::uuid,
+      LEAST(${senderId}::uuid, ${recipientId}::uuid),
+      GREATEST(${senderId}::uuid, ${recipientId}::uuid),
+      ${createdAt}::timestamptz
+    )
+    ON CONFLICT (conversation_id) DO UPDATE SET last_message_at = EXCLUDED.last_message_at
+    WHERE dc.last_message_at < EXCLUDED.last_message_at
+      AND dc.first_user_id = EXCLUDED.first_user_id
+      AND dc.second_user_id = EXCLUDED.second_user_id
+  `;
+
+  const participants = sameParticipants(conversationId, senderId, recipientId);
+
+  const senderRows = await tx.$queryRaw<Array<{ lastReadAt: Date }>>`
+    INSERT INTO direct_read_states AS r (user_id, conversation_id, last_read_at)
+    SELECT ${senderId}::uuid, ${conversationId}::uuid, ${createdAt}::timestamptz
+    WHERE ${participants}
+    ON CONFLICT (user_id, conversation_id) DO UPDATE SET
+      last_read_at = GREATEST(r.last_read_at, EXCLUDED.last_read_at)
+    WHERE r.last_read_at < EXCLUDED.last_read_at
+    RETURNING r.last_read_at AS "lastReadAt"
+  `;
+
+  const delivered = await tx.$executeRaw`
+    INSERT INTO direct_inbox (recipient_id, message_id, conversation_id, sender_id, created_at)
+    SELECT ${recipientId}::uuid, ${messageId}::uuid, ${conversationId}::uuid, ${senderId}::uuid,
+           ${createdAt}::timestamptz
+    WHERE ${participants}
+    ON CONFLICT (recipient_id, message_id) DO NOTHING
+  `;
+
+  // Lo que le queda sin leer al remitente, para sincronizar sus otras pestañas y
+  // dispositivos. La transacción ve sus propias escrituras.
+  const advanced = senderRows[0];
+  let senderRead: DmCreatedResult['senderRead'] = null;
+  if (advanced) {
+    const [remaining] = await tx.$queryRaw<UnreadDirectRow[]>`
+      ${unreadDirects(senderId, conversationId)}
+    `;
+    senderRead = { lastReadAt: advanced.lastReadAt, unreadCount: remaining?.unreadCount ?? 0 };
+  }
+
+  return {
+    changed: conversationChanges + senderRows.length + delivered,
+    delivered: delivered > 0,
+    senderRead,
+  };
 };

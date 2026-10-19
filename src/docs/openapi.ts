@@ -20,6 +20,13 @@ const channelIdParameter = {
   schema: { type: 'string', format: 'uuid' },
 };
 
+const conversationIdParameter = {
+  name: 'conversationId',
+  in: 'path',
+  required: true,
+  schema: { type: 'string', format: 'uuid' },
+};
+
 const timeuuidExample = '581d3c50-bccb-11f1-8de9-0242ac120002';
 
 export const openapi = {
@@ -37,9 +44,10 @@ export const openapi = {
       get: {
         tags: ['Read states'],
         operationId: 'listUnreadChannels',
-        summary: 'Listar los canales sin leer del usuario, agrupados por servidor',
+        summary:
+          'Listar los canales sin leer del usuario, agrupados por servidor, y sus conversaciones de DM sin leer',
         description:
-          'Un canal está sin leer si su último mensaje es posterior al mayor entre el último ack del canal, el último ack-all y la fecha en que el usuario entró al servidor. Solo incluye servidores con membresía abierta y no borrados, y canales no borrados con servidor y actividad conocidos. Cada canal trae mentionCount: las menciones al usuario posteriores a ese mismo punto de lectura (una mención está leída cuando el punto de lectura la alcanza). Servidores ordenados por serverId; canales por último mensaje, más reciente primero.',
+          'Un canal está sin leer si su último mensaje es posterior al mayor entre el último ack del canal, el último ack-all y la fecha en que el usuario entró al servidor. Solo incluye servidores con membresía abierta y no borrados, y canales no borrados con servidor y actividad conocidos. Cada canal trae mentionCount: las menciones al usuario posteriores a ese mismo punto de lectura (una mención está leída cuando el punto de lectura la alcanza). Servidores ordenados por serverId; canales por último mensaje, más reciente primero. `directs` trae las conversaciones de mensajes directos con DMs recibidos posteriores al mayor entre el último ack de la conversación y el último ack-all (no hay fecha de ingreso), con unreadCount; de la más reciente a la más vieja.',
         security: [{ UserId: [] }],
         responses: {
           '200': {
@@ -85,13 +93,45 @@ export const openapi = {
         },
       },
     },
+    '/read-states/directs/{conversationId}/ack': {
+      post: {
+        tags: ['Read states'],
+        operationId: 'ackDirectConversation',
+        summary: 'Marcar una conversación de DM como leída hasta un mensaje',
+        description:
+          'Igual que el ack de canal: mueve el punto de lectura de la conversación hasta el timestamp embebido en lastMessageId (timeuuid), recortado a la hora actual, y nunca retrocede. Solo para participantes de la conversación: si no lo es (o la conversación no existe en este servicio), 404. Después del 204 emite `dm_read_state.updated` `{ conversationId, lastReadAt, unreadCount }` (valor guardado y DMs que siguen sin leer) a los sockets del usuario (docs/contracts/socket-events.md).',
+        security: [{ UserId: [] }],
+        parameters: [conversationIdParameter],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/AckReadState' },
+              example: { lastMessageId: timeuuidExample },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Punto de lectura actualizado (o ya estaba más adelante)' },
+          '400': errorResponse(
+            'conversationId no es un UUID, JSON inválido o lastMessageId no es un UUID versión 1',
+          ),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '404': errorResponse('El usuario no es participante de la conversación'),
+          '405': methodNotAllowed('POST'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
     '/read-states/ack-all': {
       post: {
         tags: ['Read states'],
         operationId: 'ackAllChannels',
-        summary: 'Marcar todos los canales como leídos',
+        summary: 'Marcar todos los canales y DMs como leídos',
         description:
-          'Registra "leído todo" hasta la hora actual para todos los servidores del usuario. Los mensajes posteriores vuelven a contar como sin leer. No requiere cuerpo. Después del 204 emite `read_state.updated` `{ readAllAt }` (valor guardado) a los sockets del usuario: implica que todas las menciones hasta readAllAt quedan leídas.',
+          'Registra "leído todo" hasta la hora actual para todos los servidores del usuario. Los mensajes posteriores vuelven a contar como sin leer. No requiere cuerpo. Después del 204 emite `read_state.updated` `{ readAllAt }` (valor guardado) a los sockets del usuario: implica que todas las menciones hasta readAllAt quedan leídas. También deja leídos todos los DMs hasta readAllAt.',
         security: [{ UserId: [] }],
         responses: {
           '204': { description: 'Todo marcado como leído' },
@@ -156,9 +196,28 @@ export const openapi = {
       UnreadChannels: {
         type: 'object',
         additionalProperties: false,
-        required: ['servers'],
+        required: ['servers', 'directs'],
         properties: {
           servers: { type: 'array', items: { $ref: '#/components/schemas/UnreadServer' } },
+          directs: { type: 'array', items: { $ref: '#/components/schemas/UnreadDirect' } },
+        },
+      },
+      UnreadDirect: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['conversationId', 'lastMessageAt', 'unreadCount'],
+        properties: {
+          conversationId: { type: 'string', format: 'uuid' },
+          lastMessageAt: {
+            type: 'string',
+            format: 'date-time',
+            description: 'Último mensaje de la conversación (de cualquiera de los dos)',
+          },
+          unreadCount: {
+            type: 'integer',
+            minimum: 1,
+            description: 'DMs recibidos posteriores al punto de lectura',
+          },
         },
       },
       UnreadServer: {

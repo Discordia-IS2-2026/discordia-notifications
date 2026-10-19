@@ -167,6 +167,10 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
     await publisherConnection.close();
     await Promise.all([pub.close(), sub.close()]);
     await prisma.mention.deleteMany({ where: { channelId: { in: created.channels } } });
+    const conversationId = { in: created.channels };
+    await prisma.directInboxMessage.deleteMany({ where: { conversationId } });
+    await prisma.directReadState.deleteMany({ where: { conversationId } });
+    await prisma.directConversation.deleteMany({ where: { conversationId } });
     await prisma.channel.deleteMany({ where: { channelId: { in: created.channels } } });
     await prisma.readState.deleteMany({
       where: {
@@ -311,6 +315,53 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
     // Mismo emit por user:{id}: si a otro le llegara, ya habría llegado.
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.deepEqual(leaked, [[], []]);
+  });
+
+  await t.test('dm.created reaches only the recipient as dm.activity', async () => {
+    // El conversationId se limpia junto a los canales al terminar.
+    const conversationId = track('channels');
+    const sender = track('users');
+    const recipient = track('users');
+    const bystander = track('users');
+
+    const recipientSocket = await connectAs(recipient);
+    const senderSocket = await connectAs(sender);
+    const bystanderSocket = await connectAs(bystander);
+    const senderActivity = record(senderSocket, 'dm.activity');
+    const bystanderEvents = [
+      record(bystanderSocket, 'dm.activity'),
+      record(bystanderSocket, 'dm_read_state.updated'),
+    ];
+
+    const activity = nextEvent<Record<string, unknown>>(recipientSocket, 'dm.activity');
+    // Al remitente: su propio DM le avanza el punto de lectura de la conversación.
+    const senderRead = nextEvent<Record<string, unknown>>(senderSocket, 'dm_read_state.updated');
+    const createdAt = at(30);
+    const message = {
+      eventId: randomUUID(),
+      type: 'dm.created',
+      conversationId,
+      messageId: timeuuidFor(createdAt),
+      senderId: sender,
+      recipientId: recipient,
+      createdAt: createdAt.toISOString(),
+    };
+    publish(messagingExchange, 'dm.created', message);
+
+    assert.deepEqual(await activity, {
+      conversationId,
+      senderId: sender,
+      messageId: message.messageId,
+      createdAt: message.createdAt,
+    });
+    assert.deepEqual(await senderRead, {
+      conversationId,
+      lastReadAt: message.createdAt,
+      unreadCount: 0,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(senderActivity, []);
+    assert.deepEqual(bystanderEvents, [[], []]);
   });
 
   await t.test('an ack reaches the other sockets of the same user', async () => {

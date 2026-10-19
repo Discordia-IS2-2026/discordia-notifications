@@ -136,6 +136,46 @@ un canal):
 
 El cliente distingue los dos por la presencia de `channelId` o de `readAllAt`.
 
+El ack-all también deja leídos todos los DMs hasta `readAllAt` (unreadCount 0 en todas
+las conversaciones): no hay un evento aparte para eso.
+
+### `dm.activity`
+
+- **Room:** `user:{recipientId}`. Solo al destinatario: el remitente nunca lo recibe.
+- **Cuándo:** después del commit de un `dm.created` que guardó la fila del destinatario
+  (DM nuevo para él). No se emite si el evento fue duplicado o inconsistente.
+- **Datos:** ids y el `createdAt` del mensaje, nunca el contenido.
+
+```json
+{
+  "conversationId": "uuid",
+  "senderId": "uuid",
+  "messageId": "timeuuid",
+  "createdAt": "2026-10-20T12:00:00.000Z"
+}
+```
+
+- Como `mention.received`, se emite también si el DM llega tarde: el cliente lo
+  descarta si `createdAt` no es posterior a su punto de lectura de esa conversación.
+- Entrega at-most-once: lo perdido se recupera con `directs` de `GET /read-states`.
+
+### `dm_read_state.updated`
+
+- **Room:** `user:{userId}`, todos sus sockets.
+- **Cuándo:**
+  - después de un `POST /read-states/directs/:conversationId/ack` que respondió 204;
+  - después de un `dm.created` propio que avanzó el punto de lectura del remitente (sus
+    otras pestañas y dispositivos dejan de contar lo que tenía sin leer ahí).
+- **Valor:** el `lastReadAt` efectivo guardado y los DMs que siguen sin leer.
+
+```json
+{ "conversationId": "uuid", "lastReadAt": "2026-10-20T12:00:00.000Z", "unreadCount": 0 }
+```
+
+Es un evento aparte de `read_state.updated` a propósito: los clientes actuales
+distinguen ese evento por `channelId`/`readAllAt`, y un tercer formato les haría tratar
+una conversación como canal.
+
 ### `member.added`
 
 - **Room:** `server:{serverId}`. Se emite **antes** de que los sockets del nuevo
@@ -170,6 +210,12 @@ const socket = io('http://localhost:4040', {
 
 socket.on('channel.activity', (event) => {
   /* marcar event.channelId como no leído */
+});
+socket.on('dm.activity', (event) => {
+  /* sumar 1 a event.conversationId, si createdAt es posterior al punto de lectura */
+});
+socket.on('dm_read_state.updated', (event) => {
+  /* fijar unreadCount de event.conversationId */
 });
 socket.on('read_state.updated', (event) => {
   /* event.channelId ? marcar ese canal leído : marcar todo leído */

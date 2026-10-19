@@ -200,3 +200,86 @@ test('the noop notifier accepts every call', () => {
   noopNotifier.channelRead(userId, channelId, lastMessageAt, 0);
   noopNotifier.allRead(userId, lastMessageAt);
 });
+
+test('dm.activity goes only to the recipient room, with ids and createdAt', () => {
+  const { io, calls } = fakeIo();
+  const conversationId = randomUUID();
+  const senderId = randomUUID();
+  const messageId = '6c3a1b40-9e7a-11f0-8de9-0242ac120002';
+
+  createRealtimeNotifier(io, spyLogger().logger).publish([
+    {
+      type: 'dm.activity',
+      userId,
+      conversationId,
+      senderId,
+      messageId,
+      createdAt: new Date('2026-10-20T12:00:00.000Z'),
+    },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${userId}`,
+      'dm.activity',
+      { conversationId, senderId, messageId, createdAt: '2026-10-20T12:00:00.000Z' },
+    ],
+  ]);
+});
+
+test('dm_read_state.updated is the same payload from the ack and from an own DM', () => {
+  const { io, calls } = fakeIo();
+  const conversationId = randomUUID();
+  const notifier = createRealtimeNotifier(io, spyLogger().logger);
+  const lastReadAt = new Date('2026-10-20T12:00:00.000Z');
+
+  notifier.directRead(userId, conversationId, lastReadAt, 1);
+  notifier.publish([{ type: 'dm.read', userId, conversationId, lastReadAt, unreadCount: 0 }]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${userId}`,
+      'dm_read_state.updated',
+      { conversationId, lastReadAt: '2026-10-20T12:00:00.000Z', unreadCount: 1 },
+    ],
+    [
+      'emit',
+      `user:${userId}`,
+      'dm_read_state.updated',
+      { conversationId, lastReadAt: '2026-10-20T12:00:00.000Z', unreadCount: 0 },
+    ],
+  ]);
+});
+
+test('a failing DM emit is logged as warn with ids only and never throws', () => {
+  const { io } = fakeIo({ fail: true });
+  const { entries, logger } = spyLogger();
+  const notifier = createRealtimeNotifier(io, logger);
+  const conversationId = randomUUID();
+
+  notifier.publish([
+    {
+      type: 'dm.activity',
+      userId,
+      conversationId,
+      senderId: randomUUID(),
+      messageId: randomUUID(),
+      createdAt: lastMessageAt,
+    },
+  ]);
+  notifier.directRead(userId, conversationId, lastMessageAt, 0);
+  noopNotifier.directRead(userId, conversationId, lastMessageAt, 0);
+
+  assert.deepEqual(
+    entries.map(([level, context]) => [level, context.event]),
+    [
+      ['warn', 'dm.activity'],
+      ['warn', 'dm_read_state.updated'],
+    ],
+  );
+  for (const [, context] of entries) {
+    assert.deepEqual(Object.keys(context).sort(), ['conversationId', 'err', 'event', 'userId']);
+  }
+});

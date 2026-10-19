@@ -1,7 +1,7 @@
 import type { Logger } from 'pino';
 
 import { parseMessagingEvent } from '../events/parse.js';
-import type { MessageCreatedEvent } from '../events/schemas.js';
+import type { MessagingEvent } from '../events/schemas.js';
 import type { ChannelSetup } from '../infra/rabbitmq/connection.js';
 import type { RealtimeNotifier } from '../realtime/notifier.js';
 import { createEventConsumer } from './event-consumer.js';
@@ -11,7 +11,8 @@ import type { TransactionalDb } from './event-processor.js';
 
 export const MESSAGING_QUEUE = 'discordia-notifications.messaging';
 
-export const MESSAGING_ROUTING_KEYS = ['message.created'] as const;
+// Solo dm.created de los DMs: dm.updated, dm.deleted y dm.reaction.* traen content.
+export const MESSAGING_ROUTING_KEYS = ['message.created', 'dm.created'] as const;
 
 export interface MessagingConsumerOptions {
   db: TransactionalDb;
@@ -25,7 +26,10 @@ export interface MessagingConsumerOptions {
   retry?: RetryPolicy;
 }
 
-/** Última actividad por canal y señalador del autor, desde discordia-messaging. */
+/**
+ * Desde discordia-messaging: última actividad por canal y señalador del autor
+ * (message.created), y DMs nuevos (dm.created).
+ */
 export const messagingConsumer = ({
   db,
   exchange,
@@ -34,7 +38,7 @@ export const messagingConsumer = ({
   queue = MESSAGING_QUEUE,
   retry,
 }: MessagingConsumerOptions): ChannelSetup =>
-  createEventConsumer<MessageCreatedEvent>({
+  createEventConsumer<MessagingEvent>({
     queue,
     exchange,
     routingKeys: MESSAGING_ROUTING_KEYS,

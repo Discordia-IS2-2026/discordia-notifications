@@ -1,7 +1,13 @@
 import type { PrismaClient } from '../generated/prisma/client.js';
-import type { MessageCreatedEvent, ServersEvent } from '../events/schemas.js';
+import type {
+  DmCreatedEvent,
+  MessageCreatedEvent,
+  MessagingEvent,
+  ServersEvent,
+} from '../events/schemas.js';
 import {
   applyChannelDeleted,
+  applyDmCreated,
   applyMembershipAdded,
   applyMembershipRevoked,
   applyMessageCreated,
@@ -108,7 +114,7 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
  * applyMessageCreated solo las inserta en un canal vivo, con la misma condición
  * (`isLiveChannel`) que channel.activity.
  */
-export const projectMessagingEvent: Projection<MessageCreatedEvent> = async (tx, event) => {
+export const projectMessageCreated: Projection<MessageCreatedEvent> = async (tx, event) => {
   const { changed, advanced, mentioned } = await applyMessageCreated(tx, event);
   const effects: RealtimeEffect[] = [];
 
@@ -139,3 +145,44 @@ export const projectMessagingEvent: Projection<MessageCreatedEvent> = async (tx,
 
   return { changed, effects };
 };
+
+/**
+ * dm.activity al destinatario solo si se guardó su fila (DM nuevo para él):
+ * un evento repetido o inconsistente no avisa. Como mention.received, se emite
+ * aunque el DM llegue tarde; el cliente lo descarta si ya lo había leído.
+ *
+ * dm_read_state.updated al remitente si su propio DM le avanzó el punto de
+ * lectura, para que sus otras pestañas y dispositivos dejen de contar lo que
+ * tenía sin leer en esa conversación. Solo ids, nunca contenido.
+ */
+export const projectDmCreated: Projection<DmCreatedEvent> = async (tx, event) => {
+  const { changed, delivered, senderRead } = await applyDmCreated(tx, event);
+  const effects: RealtimeEffect[] = [];
+
+  if (delivered) {
+    effects.push({
+      type: 'dm.activity',
+      userId: event.recipientId,
+      conversationId: event.conversationId,
+      senderId: event.senderId,
+      messageId: event.messageId,
+      createdAt: event.createdAt,
+    });
+  }
+
+  if (senderRead) {
+    effects.push({
+      type: 'dm.read',
+      userId: event.senderId,
+      conversationId: event.conversationId,
+      lastReadAt: senderRead.lastReadAt,
+      unreadCount: senderRead.unreadCount,
+    });
+  }
+
+  return { changed, effects };
+};
+
+/** La cola de messaging trae mensajes de canal y DMs: cada uno con su proyección. */
+export const projectMessagingEvent: Projection<MessagingEvent> = (tx, event) =>
+  event.type === 'dm.created' ? projectDmCreated(tx, event) : projectMessageCreated(tx, event);

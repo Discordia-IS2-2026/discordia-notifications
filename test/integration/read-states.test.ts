@@ -36,6 +36,7 @@ interface UnreadResponse {
       mentionCount: number;
     }>;
   }>;
+  directs: Array<{ conversationId: string; lastMessageAt: string; unreadCount: number }>;
 }
 
 test('read-states API against PostgreSQL', async (t) => {
@@ -191,6 +192,7 @@ test('read-states API against PostgreSQL', async (t) => {
           ],
         },
       ],
+      directs: [],
     });
   });
 
@@ -202,7 +204,7 @@ test('read-states API against PostgreSQL', async (t) => {
     await message(channel, server, at(2));
     await join(user, server, at(10));
 
-    assert.deepEqual(await unread(user), { servers: [] });
+    assert.deepEqual(await unread(user), { servers: [], directs: [] });
   });
 
   await t.test('ack with a message after the last one marks the channel read', async () => {
@@ -268,7 +270,7 @@ test('read-states API against PostgreSQL', async (t) => {
     assert.equal((await unread(user)).servers.length, 2);
 
     assert.equal((await ackAll(user)).status, 204);
-    assert.deepEqual(await unread(user), { servers: [] });
+    assert.deepEqual(await unread(user), { servers: [], directs: [] });
     const settings = await prisma.userSetting.findUnique({ where: { userId: user } });
     assert.ok(settings?.readAllAt);
 
@@ -294,6 +296,7 @@ test('read-states API against PostgreSQL', async (t) => {
           ],
         },
       ],
+      directs: [],
     });
   });
 
@@ -390,6 +393,7 @@ test('read-states API against PostgreSQL', async (t) => {
           ],
         },
       ],
+      directs: [],
     });
   });
 
@@ -452,7 +456,7 @@ test('read-states API against PostgreSQL', async (t) => {
 
     assert.equal((await ack(user, channel, last)).status, 204);
 
-    assert.deepEqual(await unread(user), { servers: [] });
+    assert.deepEqual(await unread(user), { servers: [], directs: [] });
     assert.deepEqual(lastReadStateEvent(user), {
       channelId: channel,
       lastReadAt: at(1).toISOString(),
@@ -468,7 +472,7 @@ test('read-states API against PostgreSQL', async (t) => {
     await message(channel, server, at(1), undefined, [user]);
 
     assert.equal((await ackAll(user)).status, 204);
-    assert.deepEqual(await unread(user), { servers: [] });
+    assert.deepEqual(await unread(user), { servers: [], directs: [] });
     assert.deepEqual(Object.keys(lastReadStateEvent(user) ?? {}), ['readAllAt']);
 
     // Posterior al read_all_at (now()): un mensaje "del futuro" vuelve a contar.
@@ -503,7 +507,7 @@ test('read-states API against PostgreSQL', async (t) => {
     await deleteChannel(home, deletedChannel, at(2));
     await deleteServer(goneServer, at(2));
 
-    assert.deepEqual(await unread(user), { servers: [] });
+    assert.deepEqual(await unread(user), { servers: [], directs: [] });
     assert.deepEqual(await mentionCounts(user), {});
   });
 
