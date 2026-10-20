@@ -35,7 +35,8 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
   /**
    * Sin leer: last_message_at > GREATEST(last_read_at, read_all_at, joined_at),
    * con cada NULL como -infinity (nunca leyó / nunca marcó todo). Solo
-   * membresías abiertas de servidores no borrados, y canales vivos con
+   * membresías abiertas de servidores no borrados ni suspendidos (al
+   * reactivarse vuelven a aparecer con sus señaladores intactos), y canales vivos con
    * server_id y actividad conocidos (el JOIN por server_id descarta los NULL).
    */
   listUnread: (userId) =>
@@ -52,6 +53,9 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
       WHERE m.user_id = ${userId}::uuid
         AND m.left_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM deleted_servers d WHERE d.server_id = m.server_id)
+        AND NOT EXISTS (
+          SELECT 1 FROM server_suspensions ss WHERE ss.server_id = m.server_id AND ss.suspended
+        )
         AND c.deleted_at IS NULL
         AND c.last_message_id IS NOT NULL
         AND c.last_message_at IS NOT NULL

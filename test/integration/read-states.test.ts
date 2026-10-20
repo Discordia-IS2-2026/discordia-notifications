@@ -80,6 +80,19 @@ test('read-states API against PostgreSQL', async (t) => {
       payload: { serverId, channelId, deletedAt },
     });
 
+  const suspend = (serverId: string, suspendedAt: Date) =>
+    servers({
+      eventId: randomUUID(),
+      type: 'server.suspended',
+      payload: { serverId, suspendedAt },
+    });
+  const reactivate = (serverId: string, reactivatedAt: Date) =>
+    servers({
+      eventId: randomUUID(),
+      type: 'server.reactivated',
+      payload: { serverId, reactivatedAt },
+    });
+
   /** Publica (vía el procesador) un message.created y devuelve su messageId (timeuuid). */
   const message = async (
     channelId: string,
@@ -118,6 +131,7 @@ test('read-states API against PostgreSQL', async (t) => {
     await prisma.userSetting.deleteMany({ where: { userId: { in: created.users } } });
     await prisma.serverMembership.deleteMany({ where: { serverId: { in: created.servers } } });
     await prisma.deletedServer.deleteMany({ where: { serverId: { in: created.servers } } });
+    await prisma.serverSuspension.deleteMany({ where: { serverId: { in: created.servers } } });
     await prisma.channel.deleteMany({ where: { channelId: { in: created.channels } } });
     await prisma.processedEvent.deleteMany({ where: { eventId: { in: created.events } } });
     await disconnectPrisma();
@@ -342,6 +356,41 @@ test('read-states API against PostgreSQL', async (t) => {
       ],
     });
   });
+
+  await t.test(
+    'a suspended server disappears from read-states and comes back intact when reactivated',
+    async () => {
+      const user = newUser();
+      const suspended = newServer();
+      const other = newServer();
+      const suspendedChannel = newChannel();
+      const otherChannel = newChannel();
+      await join(user, suspended, at(0));
+      await join(user, other, at(0));
+      await message(suspendedChannel, suspended, at(5));
+      await message(otherChannel, other, at(5));
+
+      await suspend(suspended, at(10));
+      // Solo desaparece el servidor suspendido; el otro sigue igual.
+      assert.deepEqual(await unreadChannelIds(user), [otherChannel]);
+      // La membresía no se tocó: suspender no es expulsar.
+      const membership = await prisma.serverMembership.findUnique({
+        where: { userId_serverId: { userId: user, serverId: suspended } },
+      });
+      assert.equal(membership?.leftAt, null);
+
+      await reactivate(suspended, at(20));
+      // Un server.suspended más viejo que llega tarde no lo vuelve a suspender.
+      await suspend(suspended, at(15));
+      assert.deepEqual(
+        (await unreadChannelIds(user)).sort(),
+        [otherChannel, suspendedChannel].sort(),
+      );
+      const state = await prisma.serverSuspension.findUnique({ where: { serverId: suspended } });
+      assert.equal(state?.suspended, false);
+      assert.equal(state?.occurredAt.toISOString(), at(20).toISOString());
+    },
+  );
 
   await t.test('ack with a timeuuid from the future stores now()', async () => {
     const user = newUser();

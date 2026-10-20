@@ -45,6 +45,21 @@ const validServersEvents = {
     deletedBy: userId,
     deletedAt: '2026-09-30T12:00:00.000Z',
   },
+  // Mismo payload que publica discordia-servers (reason y channelIds se descartan).
+  'server.suspended': {
+    serverId,
+    suspensionId: randomUUID(),
+    suspendedBy: userId,
+    suspendedAt: '2026-10-16T12:00:00.000Z',
+    reason: 'denuncia',
+    channelIds: [channelId],
+  },
+  'server.reactivated': {
+    serverId,
+    suspensionId: randomUUID(),
+    reactivatedBy: userId,
+    reactivatedAt: '2026-10-16T13:00:00.000Z',
+  },
 } as const;
 
 for (const [type, payload] of Object.entries(validServersEvents)) {
@@ -241,3 +256,17 @@ for (const [name, overrides, reason] of invalidMessagingCases) {
     }
   });
 }
+
+test('server.suspended never keeps the staff reason nor the channel list', () => {
+  const result = parseServersEvent(
+    'server.suspended',
+    json(serversMessage('server.suspended', validServersEvents['server.suspended'])),
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event.payload, {
+    serverId,
+    suspendedAt: new Date('2026-10-16T12:00:00.000Z'),
+  });
+});

@@ -5,6 +5,8 @@ import type {
   MembershipRevokedEvent,
   MessageCreatedEvent,
   ServerDeletedEvent,
+  ServerReactivatedEvent,
+  ServerSuspendedEvent,
 } from '../events/schemas.js';
 
 export type Tx = Prisma.TransactionClient;
@@ -89,6 +91,38 @@ export const applyServerDeleted = async (
   `;
   return inserted + closedMemberships + deletedChannels;
 };
+
+/**
+ * Último estado de suspensión del servidor. Solo un evento más nuevo que el
+ * último aplicado lo cambia: un server.suspended que llega tarde después del
+ * server.reactivated (o al revés) no deja el servidor en el estado equivocado.
+ */
+const applyServerSuspension = async (
+  tx: Tx,
+  serverId: string,
+  suspended: boolean,
+  occurredAt: Date,
+): Promise<number> => {
+  await lockServer(tx, serverId);
+  return tx.$executeRaw`
+    INSERT INTO server_suspensions (server_id, suspended, occurred_at)
+    VALUES (${serverId}::uuid, ${suspended}::boolean, ${occurredAt}::timestamptz)
+    ON CONFLICT (server_id) DO UPDATE SET
+      suspended = EXCLUDED.suspended,
+      occurred_at = EXCLUDED.occurred_at
+    WHERE server_suspensions.occurred_at < EXCLUDED.occurred_at
+  `;
+};
+
+export const applyServerSuspended = (
+  tx: Tx,
+  { payload: { serverId, suspendedAt } }: ServerSuspendedEvent,
+): Promise<number> => applyServerSuspension(tx, serverId, true, suspendedAt);
+
+export const applyServerReactivated = (
+  tx: Tx,
+  { payload: { serverId, reactivatedAt } }: ServerReactivatedEvent,
+): Promise<number> => applyServerSuspension(tx, serverId, false, reactivatedAt);
 
 /** Lápida del canal: el primer deletedAt y el primer serverId conocidos se conservan. */
 export const applyChannelDeleted = async (

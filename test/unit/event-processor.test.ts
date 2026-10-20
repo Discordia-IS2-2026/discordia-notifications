@@ -127,6 +127,22 @@ const serversEvents: Array<[ServersEvent, RegExp]> = [
     },
     /INSERT INTO channels .* COALESCE\(channels\.deleted_at/,
   ],
+  [
+    {
+      eventId: envelope.eventId,
+      type: 'server.suspended',
+      payload: { serverId, suspendedAt: new Date() },
+    },
+    /INSERT INTO server_suspensions .* WHERE server_suspensions\.occurred_at < EXCLUDED\.occurred_at/,
+  ],
+  [
+    {
+      eventId: envelope.eventId,
+      type: 'server.reactivated',
+      payload: { serverId, reactivatedAt: new Date() },
+    },
+    /INSERT INTO server_suspensions .* WHERE server_suspensions\.occurred_at < EXCLUDED\.occurred_at/,
+  ],
 ];
 
 for (const [event, statement] of serversEvents) {
@@ -366,3 +382,26 @@ test('a failing emit does not change the outcome', async () => {
     [['warn', 'server.closed']],
   );
 });
+
+for (const [type, suspended] of [
+  ['server.suspended', true],
+  ['server.reactivated', false],
+] as const) {
+  test(`${type} announces the new state only when it was applied`, async () => {
+    const event = (
+      type === 'server.suspended'
+        ? { eventId: randomUUID(), type, payload: { serverId, suspendedAt: new Date() } }
+        : { eventId: randomUUID(), type, payload: { serverId, reactivatedAt: new Date() } }
+    ) as ServersEvent;
+
+    assert.deepEqual(await projectServersEvent(fakeTx([1]).tx, event), {
+      changed: 1,
+      effects: [{ type: 'server.suspension', serverId, suspended }],
+    });
+    // Un evento más viejo que el estado guardado (0 filas) no emite nada.
+    assert.deepEqual(await projectServersEvent(fakeTx([0]).tx, event), {
+      changed: 0,
+      effects: [],
+    });
+  });
+}

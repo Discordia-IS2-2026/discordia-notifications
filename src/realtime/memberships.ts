@@ -4,8 +4,9 @@ import type { PrismaClient } from '../generated/prisma/client.js';
 export type ServerMembershipLookup = (userId: string) => Promise<string[]>;
 
 /**
- * Membresías abiertas (left_at NULL) de servidores no borrados: el mismo
- * criterio de "miembro activo" que usa GET /read-states.
+ * Membresías abiertas (left_at NULL) de servidores no borrados. A diferencia de
+ * GET /read-states, incluye los suspendidos: el socket tiene que estar en
+ * server:{id} para enterarse de server.reactivated.
  */
 export const createServerMembershipLookup =
   (db: Pick<PrismaClient, '$queryRaw'>): ServerMembershipLookup =>

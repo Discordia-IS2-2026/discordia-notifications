@@ -6,6 +6,8 @@ import {
   membershipRevokedSchema,
   messageCreatedSchema,
   serverDeletedSchema,
+  serverReactivatedSchema,
+  serverSuspendedSchema,
 } from './schemas.js';
 import type { MessageCreatedEvent, ServersEvent } from './schemas.js';
 
@@ -65,6 +67,8 @@ export const parseServersEvent: EventParser<ServersEvent> = createParser<Servers
   'membership.revoked': membershipRevokedSchema,
   'server.deleted': serverDeletedSchema,
   'channel.deleted': channelDeletedSchema,
+  'server.suspended': serverSuspendedSchema,
+  'server.reactivated': serverReactivatedSchema,
 });
 
 export const parseMessagingEvent: EventParser<MessageCreatedEvent> =
