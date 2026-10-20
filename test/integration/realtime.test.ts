@@ -166,6 +166,11 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
     await publisher.deleteExchange(messagingExchange);
     await publisherConnection.close();
     await Promise.all([pub.close(), sub.close()]);
+    await prisma.mention.deleteMany({ where: { channelId: { in: created.channels } } });
+    const conversationId = { in: created.channels };
+    await prisma.directInboxMessage.deleteMany({ where: { conversationId } });
+    await prisma.directReadState.deleteMany({ where: { conversationId } });
+    await prisma.directConversation.deleteMany({ where: { conversationId } });
     await prisma.channel.deleteMany({ where: { channelId: { in: created.channels } } });
     await prisma.readState.deleteMany({
       where: {
@@ -215,7 +220,12 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
     });
   };
 
-  const messageCreated = (serverId: string, channelId: string, createdAt: Date) => {
+  const messageCreated = (
+    serverId: string,
+    channelId: string,
+    createdAt: Date,
+    { authorId = randomUUID(), mentions = [] as string[] } = {},
+  ) => {
     const message = {
       eventId: randomUUID(),
       type: 'message.created',
@@ -223,7 +233,8 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
       channelId,
       bucket: 202609,
       messageId: timeuuidFor(createdAt),
-      authorId: randomUUID(),
+      authorId,
+      mentions,
       content: 'nunca sale por el socket',
       edited: false,
       deleted: false,
@@ -270,6 +281,89 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
     assert.deepEqual(leaked, []);
   });
 
+  await t.test('only the mentioned user receives mention.received, with createdAt', async () => {
+    const serverId = track('servers');
+    const channelId = track('channels');
+    const author = track('users');
+    const mentioned = track('users');
+    const bystander = track('users');
+    for (const member of [author, mentioned, bystander]) {
+      await joinBeforeConnecting(serverId, member);
+    }
+
+    const mentionedSocket = await connectAs(mentioned);
+    const authorSocket = await connectAs(author);
+    const bystanderSocket = await connectAs(bystander);
+    const leaked = [authorSocket, bystanderSocket].map((client) =>
+      record(client, 'mention.received'),
+    );
+
+    const received = nextEvent<Record<string, unknown>>(mentionedSocket, 'mention.received');
+    // La auto-mención no notifica al autor.
+    const message = messageCreated(serverId, channelId, at(20), {
+      authorId: author,
+      mentions: [mentioned, author],
+    });
+
+    assert.deepEqual(await received, {
+      serverId,
+      channelId,
+      messageId: message.messageId,
+      authorId: author,
+      createdAt: message.createdAt,
+    });
+    // Mismo emit por user:{id}: si a otro le llegara, ya habría llegado.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(leaked, [[], []]);
+  });
+
+  await t.test('dm.created reaches only the recipient as dm.activity', async () => {
+    // El conversationId se limpia junto a los canales al terminar.
+    const conversationId = track('channels');
+    const sender = track('users');
+    const recipient = track('users');
+    const bystander = track('users');
+
+    const recipientSocket = await connectAs(recipient);
+    const senderSocket = await connectAs(sender);
+    const bystanderSocket = await connectAs(bystander);
+    const senderActivity = record(senderSocket, 'dm.activity');
+    const bystanderEvents = [
+      record(bystanderSocket, 'dm.activity'),
+      record(bystanderSocket, 'dm_read_state.updated'),
+    ];
+
+    const activity = nextEvent<Record<string, unknown>>(recipientSocket, 'dm.activity');
+    // Al remitente: su propio DM le avanza el punto de lectura de la conversación.
+    const senderRead = nextEvent<Record<string, unknown>>(senderSocket, 'dm_read_state.updated');
+    const createdAt = at(30);
+    const message = {
+      eventId: randomUUID(),
+      type: 'dm.created',
+      conversationId,
+      messageId: timeuuidFor(createdAt),
+      senderId: sender,
+      recipientId: recipient,
+      createdAt: createdAt.toISOString(),
+    };
+    publish(messagingExchange, 'dm.created', message);
+
+    assert.deepEqual(await activity, {
+      conversationId,
+      senderId: sender,
+      messageId: message.messageId,
+      createdAt: message.createdAt,
+    });
+    assert.deepEqual(await senderRead, {
+      conversationId,
+      lastReadAt: message.createdAt,
+      unreadCount: 0,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(senderActivity, []);
+    assert.deepEqual(bystanderEvents, [[], []]);
+  });
+
   await t.test('an ack reaches the other sockets of the same user', async () => {
     const userId = track('users');
     const channelId = track('channels');
@@ -284,7 +378,8 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
       body: JSON.stringify({ lastMessageId: timeuuidFor(at(5)) }),
     });
     assert.equal(ack.status, 204);
-    const expected = { channelId, lastReadAt: at(5).toISOString() };
+    // El usuario no es miembro de ningún servidor: no hay menciones pendientes.
+    const expected = { channelId, lastReadAt: at(5).toISOString(), mentionCount: 0 };
     assert.deepEqual(await onSecond, expected);
     assert.deepEqual(await onFirst, expected);
 

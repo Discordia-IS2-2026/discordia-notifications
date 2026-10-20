@@ -13,7 +13,10 @@ src/
   http/                    errores HttpError, Problem Details, sendJson/readJson, withHttpHandling,
                            identity.ts (x-user-id, igual que discordia-servers)
   docs/                    openapi.ts (contrato) y routes.ts (/openapi.json y Swagger UI en /docs)
-  read-states/             API REST: controller, dto del ack, repository (SQL) y timeuuid.ts
+  read-states/             API REST: controller, dtos (ack e historial), repository (SQL),
+                           timeuuid.ts y unread-directs.ts (definición única de "DM sin leer")
+  push/                    Web Push: controller + dto (/push), repository (SQL), payload.ts
+                           (textos y rutas), notifier.ts (PushNotifier) y web-push-sender.ts
   health/                  liveness.ts y readiness.ts (no comparten código), dependency-checks.ts
   infra/database/prisma.ts PrismaClient con @prisma/adapter-pg
   infra/rabbitmq/          connection.ts (reconexión + setups) y topology.ts (cola + DLQ)
@@ -22,7 +25,8 @@ src/
                            conectar), memberships.ts (servidores del usuario),
                            notifier.ts (emits y rooms en caliente), revocation.ts, rooms.ts
   events/                  schemas zod (schemas.ts) y parseo por routing key (parse.ts)
-  projections/             SQL de cada regla (upserts condicionales, lock por servidor)
+  projections/             SQL de cada regla (upserts condicionales, lock por servidor,
+                           menciones); isLiveChannel decide si un canal puede notificar
   consumers/               event-consumer.ts (ack/DLQ/reintentos), event-processor.ts
                            (transacción + processed_events), servers/messaging.consumer.ts
   generated/prisma/        cliente generado: no editar, no commitear
@@ -53,6 +57,32 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
 - Read-states: el señalador nunca retrocede (`GREATEST` en cada upsert). El ack toma el
   timestamp del timeuuid (`timeuuidToDate`), nunca el reloj del cliente, recortado con
   `LEAST(ts, now())`.
+  - "Sin leer" se define una sola vez, en `unreadChannels`
+    (`src/read-states/read-states.repository.ts`): punto de lectura
+    `GREATEST(last_read_at, read_all_at, joined_at)` y los filtros de membresía activa y
+    canales/servidores vivos. Cualquier conteo nuevo por canal se cuelga de ahí.
+- Puntos de lectura: `channelReadPoints` (canales vivos de membresías activas, con
+  `GREATEST(last_read_at, read_all_at, joined_at)`) y `directReadPoints` (conversaciones
+  propias, con `GREATEST(last_read_at, read_all_at)`). Sobre ellos se arman
+  `unreadChannels`, `unreadDirects` y el historial: algo está sin leer si su `created_at`
+  es posterior al punto de lectura. No repetir esas condiciones en otra consulta.
+- Centro de notificaciones (`GET /read-states/history`, ADR 0004): sale de `mentions` y
+  `direct_inbox`, sin tabla propia. Orden `(created_at, type, message_id)` descendente y
+  cursor keyset con microsegundos (`history-query.dto.ts`); cada rama usa su índice
+  `(…, created_at DESC, message_id DESC)`. Ventana `NOTIFICATION_HISTORY_DAYS`. Nunca
+  contenido.
+- Menciones: no tienen estado de lectura propio. Una mención está leída cuando el punto
+  de lectura del canal alcanza su `created_at` (`mentionCount` en `GET /read-states` y
+  en `read_state.updated`). Solo se insertan en canales vivos (`isLiveChannel`, la misma
+  condición que `channel.activity`).
+- DMs (`dm.created`): una conversación es un "canal sin servidor", en tablas propias
+  (`direct_conversations`, `direct_read_states`, `direct_inbox`); no tocan `read_states`
+  ni `channels`. "DM sin leer" se define solo en `unreadDirects`
+  (`src/read-states/unread-directs.ts`): `created_at > GREATEST(last_read_at,
+read_all_at)`, sin joined_at. De messaging solo se consume `dm.created`: `dm.updated`,
+  `dm.deleted` y `dm.reaction.*` traen content y no se enlazan. Eventos con participantes
+  que no coinciden con la conversación guardada no cambian nada. Sin lock por
+  conversación: no hay invariante entre tablas (ver docs/adr/ADR-0002-dm-notifications.md).
 - `/livez` no toca dependencias. `/readyz` verifica PostgreSQL, RabbitMQ y Redis con
   timeout, y nombra en el 503 la dependencia que falla.
 - RabbitMQ:
@@ -86,6 +116,18 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
   - El notifier nunca tira: un fallo va a `warn` y no afecta el ack ni el HTTP.
   - Logs: solo tipo de evento e ids. Nunca el contenido de un mensaje.
   - Evento nuevo: documentarlo en `docs/contracts/socket-events.md` en el mismo cambio.
+- Push (`src/push/`, ADR 0003):
+  - Mismo patrón que Socket.IO: las proyecciones devuelven `push` junto a `effects` (un
+    efecto por fila nueva en `mentions` o `direct_inbox`) y `createEventProcessor` lo
+    publica después del commit, solo si el evento se aplicó.
+  - Todo envío pasa por `PushNotifier`, que se inyecta (`messagingConsumer({ push })`). En
+    tests: sender falso o `noopPushNotifier`. Nunca tira ni bloquea el procesamiento.
+  - Payload sin contenido de mensajes ni nombres: textos genéricos, ids y la ruta del
+    front (`docs/contracts/push-notifications.md`). Conteos con `unreadChannels` y
+    `unreadDirects` (no hay otra definición de "sin leer").
+  - Logs solo con ids: nunca el endpoint de la suscripción ni sus claves.
+  - Sin VAPID_* el push queda deshabilitado (`noopPushNotifier`); `/readyz` no depende de
+    eso. El ack, el ack-all y las preferencias no disparan push.
 - Tests: `node:test` + `tsx`. Gate de cobertura del 70% (líneas, branches y funciones)
   en `npm run test:coverage`. Inyectar dependencias en lugar de usar módulos globales
   para poder testear sin infraestructura.

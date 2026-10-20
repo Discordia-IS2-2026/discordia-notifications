@@ -2,6 +2,7 @@ import type { z } from 'zod';
 
 import {
   channelDeletedSchema,
+  dmCreatedSchema,
   membershipAddedSchema,
   membershipRevokedSchema,
   messageCreatedSchema,
@@ -9,7 +10,7 @@ import {
   serverReactivatedSchema,
   serverSuspendedSchema,
 } from './schemas.js';
-import type { MessageCreatedEvent, ServersEvent } from './schemas.js';
+import type { MessagingEvent, ServersEvent } from './schemas.js';
 
 export type ParseResult<E> =
   | { ok: true; event: E }
@@ -71,7 +72,7 @@ export const parseServersEvent: EventParser<ServersEvent> = createParser<Servers
   'server.reactivated': serverReactivatedSchema,
 });
 
-export const parseMessagingEvent: EventParser<MessageCreatedEvent> =
-  createParser<MessageCreatedEvent>({
-    'message.created': messageCreatedSchema,
-  });
+export const parseMessagingEvent: EventParser<MessagingEvent> = createParser<MessagingEvent>({
+  'message.created': messageCreatedSchema,
+  'dm.created': dmCreatedSchema,
+});

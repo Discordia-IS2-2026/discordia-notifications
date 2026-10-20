@@ -35,6 +35,36 @@ test('channel.activity goes to the server room, without message content', () => 
   ]);
 });
 
+test('mention.received goes to the mentioned user room with ids and createdAt only', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+  const mentionedId = randomUUID();
+  const authorId = randomUUID();
+  const messageId = '6c3a1b40-9e7a-11f0-8de9-0242ac120002';
+  const createdAt = new Date('2026-09-30T12:00:00.000Z');
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'mention.received',
+      userId: mentionedId,
+      serverId,
+      channelId,
+      messageId,
+      authorId,
+      createdAt,
+    },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${mentionedId}`,
+      'mention.received',
+      { serverId, channelId, messageId, authorId, createdAt: '2026-09-30T12:00:00.000Z' },
+    ],
+  ]);
+});
+
 test('membership effects join and leave the server room through the user room', () => {
   const { io, calls } = fakeIo();
   const { logger } = spyLogger();
@@ -115,15 +145,16 @@ test('read_state.updated goes to the user room with the stored value', () => {
   const { logger } = spyLogger();
   const notifier = createRealtimeNotifier(io, logger);
 
-  notifier.channelRead(userId, channelId, new Date('2026-09-30T12:34:56.789Z'));
+  notifier.channelRead(userId, channelId, new Date('2026-09-30T12:34:56.789Z'), 2);
   notifier.allRead(userId, new Date('2026-09-30T13:00:00.000Z'));
 
+  // ack-all no lleva mentionCount: "todo leído" deja en 0 todos los canales.
   assert.deepEqual(calls, [
     [
       'emit',
       `user:${userId}`,
       'read_state.updated',
-      { channelId, lastReadAt: '2026-09-30T12:34:56.789Z' },
+      { channelId, lastReadAt: '2026-09-30T12:34:56.789Z', mentionCount: 2 },
     ],
     ['emit', `user:${userId}`, 'read_state.updated', { readAllAt: '2026-09-30T13:00:00.000Z' }],
   ]);
@@ -145,7 +176,7 @@ test('a failing emit is logged as warn with ids only and never throws', () => {
     },
     { type: 'membership.joined', userId, serverId },
   ]);
-  notifier.channelRead(userId, channelId, lastMessageAt);
+  notifier.channelRead(userId, channelId, lastMessageAt, 0);
   notifier.allRead(userId, lastMessageAt);
 
   assert.deepEqual(
@@ -166,7 +197,7 @@ test('a failing emit is logged as warn with ids only and never throws', () => {
 
 test('the noop notifier accepts every call', () => {
   noopNotifier.publish([{ type: 'server.closed', serverId }]);
-  noopNotifier.channelRead(userId, channelId, lastMessageAt);
+  noopNotifier.channelRead(userId, channelId, lastMessageAt, 0);
   noopNotifier.allRead(userId, lastMessageAt);
 });
 
@@ -184,4 +215,87 @@ test('server suspension changes go to the server room and keep the sockets in it
     ['emit', `server:${serverId}`, 'server.suspended', { serverId }],
     ['emit', `server:${serverId}`, 'server.reactivated', { serverId }],
   ]);
+});
+
+test('dm.activity goes only to the recipient room, with ids and createdAt', () => {
+  const { io, calls } = fakeIo();
+  const conversationId = randomUUID();
+  const senderId = randomUUID();
+  const messageId = '6c3a1b40-9e7a-11f0-8de9-0242ac120002';
+
+  createRealtimeNotifier(io, spyLogger().logger).publish([
+    {
+      type: 'dm.activity',
+      userId,
+      conversationId,
+      senderId,
+      messageId,
+      createdAt: new Date('2026-10-20T12:00:00.000Z'),
+    },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${userId}`,
+      'dm.activity',
+      { conversationId, senderId, messageId, createdAt: '2026-10-20T12:00:00.000Z' },
+    ],
+  ]);
+});
+
+test('dm_read_state.updated is the same payload from the ack and from an own DM', () => {
+  const { io, calls } = fakeIo();
+  const conversationId = randomUUID();
+  const notifier = createRealtimeNotifier(io, spyLogger().logger);
+  const lastReadAt = new Date('2026-10-20T12:00:00.000Z');
+
+  notifier.directRead(userId, conversationId, lastReadAt, 1);
+  notifier.publish([{ type: 'dm.read', userId, conversationId, lastReadAt, unreadCount: 0 }]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${userId}`,
+      'dm_read_state.updated',
+      { conversationId, lastReadAt: '2026-10-20T12:00:00.000Z', unreadCount: 1 },
+    ],
+    [
+      'emit',
+      `user:${userId}`,
+      'dm_read_state.updated',
+      { conversationId, lastReadAt: '2026-10-20T12:00:00.000Z', unreadCount: 0 },
+    ],
+  ]);
+});
+
+test('a failing DM emit is logged as warn with ids only and never throws', () => {
+  const { io } = fakeIo({ fail: true });
+  const { entries, logger } = spyLogger();
+  const notifier = createRealtimeNotifier(io, logger);
+  const conversationId = randomUUID();
+
+  notifier.publish([
+    {
+      type: 'dm.activity',
+      userId,
+      conversationId,
+      senderId: randomUUID(),
+      messageId: randomUUID(),
+      createdAt: lastMessageAt,
+    },
+  ]);
+  notifier.directRead(userId, conversationId, lastMessageAt, 0);
+  noopNotifier.directRead(userId, conversationId, lastMessageAt, 0);
+
+  assert.deepEqual(
+    entries.map(([level, context]) => [level, context.event]),
+    [
+      ['warn', 'dm.activity'],
+      ['warn', 'dm_read_state.updated'],
+    ],
+  );
+  for (const [, context] of entries) {
+    assert.deepEqual(Object.keys(context).sort(), ['conversationId', 'err', 'event', 'userId']);
+  }
 });

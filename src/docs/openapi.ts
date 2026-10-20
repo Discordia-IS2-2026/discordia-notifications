@@ -20,6 +20,13 @@ const channelIdParameter = {
   schema: { type: 'string', format: 'uuid' },
 };
 
+const conversationIdParameter = {
+  name: 'conversationId',
+  in: 'path',
+  required: true,
+  schema: { type: 'string', format: 'uuid' },
+};
+
 const timeuuidExample = '581d3c50-bccb-11f1-8de9-0242ac120002';
 
 export const openapi = {
@@ -28,18 +35,19 @@ export const openapi = {
     title: 'Discordia Notifications API',
     version: '0.1.0',
     description:
-      'Estado de lectura ("no leídos") por usuario. La identidad llega en el header x-user-id, que inyecta discordia-gateway a partir del JWT; este servicio no valida el token.',
+      'Estado de lectura ("no leídos") por usuario y suscripciones de notificaciones push. La identidad llega en el header x-user-id, que inyecta discordia-gateway a partir del JWT; este servicio no valida el token.',
   },
   servers: [{ url: '/', description: 'Servidor actual' }],
-  tags: [{ name: 'Read states' }, { name: 'Salud' }],
+  tags: [{ name: 'Read states' }, { name: 'Push' }, { name: 'Salud' }],
   paths: {
     '/read-states': {
       get: {
         tags: ['Read states'],
         operationId: 'listUnreadChannels',
-        summary: 'Listar los canales sin leer del usuario, agrupados por servidor',
+        summary:
+          'Listar los canales sin leer del usuario, agrupados por servidor, y sus conversaciones de DM sin leer',
         description:
-          'Un canal está sin leer si su último mensaje es posterior al mayor entre el último ack del canal, el último ack-all y la fecha en que el usuario entró al servidor. Solo incluye servidores con membresía abierta y no borrados, y canales no borrados con servidor y actividad conocidos. Servidores ordenados por serverId; canales por último mensaje, más reciente primero.',
+          'Un canal está sin leer si su último mensaje es posterior al mayor entre el último ack del canal, el último ack-all y la fecha en que el usuario entró al servidor. Solo incluye servidores con membresía abierta y no borrados, y canales no borrados con servidor y actividad conocidos. Cada canal trae mentionCount: las menciones al usuario posteriores a ese mismo punto de lectura (una mención está leída cuando el punto de lectura la alcanza). Servidores ordenados por serverId; canales por último mensaje, más reciente primero. `directs` trae las conversaciones de mensajes directos con DMs recibidos posteriores al mayor entre el último ack de la conversación y el último ack-all (no hay fecha de ingreso), con unreadCount; de la más reciente a la más vieja.',
         security: [{ UserId: [] }],
         responses: {
           '200': {
@@ -60,7 +68,7 @@ export const openapi = {
         operationId: 'ackChannel',
         summary: 'Marcar un canal como leído hasta un mensaje',
         description:
-          'Mueve el señalador del canal hasta el timestamp embebido en lastMessageId (timeuuid de discordia-messaging), no hasta el reloj del cliente. Un timestamp futuro se recorta a la hora actual. El señalador nunca retrocede: un ack con un mensaje más viejo que el ya guardado no cambia nada. No verifica membresía: solo modifica el señalador del propio usuario. Después del 204 emite `read_state.updated` `{ channelId, lastReadAt }` (valor guardado) a los sockets del usuario (docs/contracts/socket-events.md).',
+          'Mueve el señalador del canal hasta el timestamp embebido en lastMessageId (timeuuid de discordia-messaging), no hasta el reloj del cliente. Un timestamp futuro se recorta a la hora actual. El señalador nunca retrocede: un ack con un mensaje más viejo que el ya guardado no cambia nada. No verifica membresía: solo modifica el señalador del propio usuario. Después del 204 emite `read_state.updated` `{ channelId, lastReadAt, mentionCount }` (valor guardado y menciones que siguen sin leer en el canal) a los sockets del usuario (docs/contracts/socket-events.md).',
         security: [{ UserId: [] }],
         parameters: [channelIdParameter],
         requestBody: {
@@ -85,18 +93,225 @@ export const openapi = {
         },
       },
     },
+    '/read-states/directs/{conversationId}/ack': {
+      post: {
+        tags: ['Read states'],
+        operationId: 'ackDirectConversation',
+        summary: 'Marcar una conversación de DM como leída hasta un mensaje',
+        description:
+          'Igual que el ack de canal: mueve el punto de lectura de la conversación hasta el timestamp embebido en lastMessageId (timeuuid), recortado a la hora actual, y nunca retrocede. Solo para participantes de la conversación: si no lo es (o la conversación no existe en este servicio), 404. Después del 204 emite `dm_read_state.updated` `{ conversationId, lastReadAt, unreadCount }` (valor guardado y DMs que siguen sin leer) a los sockets del usuario (docs/contracts/socket-events.md).',
+        security: [{ UserId: [] }],
+        parameters: [conversationIdParameter],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/AckReadState' },
+              example: { lastMessageId: timeuuidExample },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Punto de lectura actualizado (o ya estaba más adelante)' },
+          '400': errorResponse(
+            'conversationId no es un UUID, JSON inválido o lastMessageId no es un UUID versión 1',
+          ),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '404': errorResponse('El usuario no es participante de la conversación'),
+          '405': methodNotAllowed('POST'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/read-states/history': {
+      get: {
+        tags: ['Read states'],
+        operationId: 'listNotificationHistory',
+        summary: 'Centro de notificaciones: menciones y DMs recibidos en los últimos días',
+        description:
+          'Menciones al usuario y DMs que recibió en los últimos NOTIFICATION_HISTORY_DAYS días (30 por defecto), del más nuevo al más viejo (createdAt, luego type y messageId, siempre descendentes: un empate se resuelve igual en cada página). Solo menciones de canales vivos de servidores con membresía activa y DMs de conversaciones de las que es participante. `read` usa el mismo punto de lectura que los no leídos (ack del canal o de la conversación, ack-all y fecha de ingreso al servidor). Nunca trae contenido de mensajes. Paginado por cursor: `nextCursor` es null en la última página.',
+        security: [{ UserId: [] }],
+        parameters: [
+          {
+            name: 'limit',
+            in: 'query',
+            required: false,
+            schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
+          },
+          {
+            name: 'cursor',
+            in: 'query',
+            required: false,
+            description: '`nextCursor` de la página anterior (opaco).',
+            schema: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' },
+          },
+        ],
+        responses: {
+          '200': {
+            description:
+              'Una página del historial ({ "items": [], "nextCursor": null } si no hay nada)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/NotificationHistory' },
+              },
+            },
+          },
+          '400': errorResponse('limit fuera de 1..50 o cursor inválido'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('GET'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
     '/read-states/ack-all': {
       post: {
         tags: ['Read states'],
         operationId: 'ackAllChannels',
-        summary: 'Marcar todos los canales como leídos',
+        summary: 'Marcar todos los canales y DMs como leídos',
         description:
-          'Registra "leído todo" hasta la hora actual para todos los servidores del usuario. Los mensajes posteriores vuelven a contar como sin leer. No requiere cuerpo. Después del 204 emite `read_state.updated` `{ readAllAt }` (valor guardado) a los sockets del usuario.',
+          'Registra "leído todo" hasta la hora actual para todos los servidores del usuario. Los mensajes posteriores vuelven a contar como sin leer. No requiere cuerpo. Después del 204 emite `read_state.updated` `{ readAllAt }` (valor guardado) a los sockets del usuario: implica que todas las menciones hasta readAllAt quedan leídas. También deja leídos todos los DMs hasta readAllAt.',
         security: [{ UserId: [] }],
         responses: {
           '204': { description: 'Todo marcado como leído' },
           '401': errorResponse('x-user-id ausente o inválido'),
           '405': methodNotAllowed('POST'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/push/vapid-public-key': {
+      get: {
+        tags: ['Push'],
+        operationId: 'getVapidPublicKey',
+        summary: 'Obtener la clave pública VAPID para suscribirse a Web Push',
+        description:
+          'La clave para `pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })` del Service Worker. 404 si el push está deshabilitado en este entorno (faltan las VAPID_*).',
+        security: [{ UserId: [] }],
+        responses: {
+          '200': {
+            description: 'Clave pública (base64url)',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/VapidPublicKey' } },
+            },
+          },
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '404': errorResponse('Push deshabilitado'),
+          '405': methodNotAllowed('GET'),
+        },
+      },
+    },
+    '/push/subscriptions': {
+      post: {
+        tags: ['Push'],
+        operationId: 'savePushSubscription',
+        summary: 'Registrar la suscripción push de este navegador',
+        description:
+          'Upsert por endpoint, con el cuerpo de `PushSubscription.toJSON()` (expirationTime se ignora). Si el endpoint ya estaba registrado por otro usuario (otra sesión en el mismo navegador), pasa al usuario actual con las claves nuevas. El endpoint tiene que ser una URL https con nombre de host (no IPs ni localhost). Guarda el User-Agent del request. Las suscripciones que el push service da por vencidas (404/410) se borran solas.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushSubscription' },
+              example: {
+                endpoint: 'https://fcm.googleapis.com/fcm/send/abc:def',
+                expirationTime: null,
+                keys: {
+                  p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQ',
+                  auth: 'tBHItJI5svbpez7KI4CCXg',
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Suscripción guardada (nueva o actualizada)' },
+          '400': errorResponse(
+            'JSON inválido, campos de más, endpoint no https o claves inválidas',
+          ),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('POST, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+      delete: {
+        tags: ['Push'],
+        operationId: 'deletePushSubscription',
+        summary: 'Dar de baja la suscripción push de este navegador',
+        description:
+          'Borra la suscripción solo si es del usuario. Idempotente: 204 también si no existía o era de otro usuario.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushUnsubscription' },
+              example: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc:def' },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Suscripción borrada (o no había nada que borrar)' },
+          '400': errorResponse('JSON inválido o cuerpo distinto de { endpoint }'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('POST, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/push/preferences': {
+      get: {
+        tags: ['Push'],
+        operationId: 'getPushPreferences',
+        summary: 'Ver si el usuario recibe notificaciones push',
+        description: 'true por defecto. No afecta los no leídos ni los eventos de Socket.IO.',
+        security: [{ UserId: [] }],
+        responses: {
+          '200': {
+            description: 'Preferencia actual',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/PushPreferences' } },
+            },
+          },
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('GET, PUT'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+      put: {
+        tags: ['Push'],
+        operationId: 'setPushPreferences',
+        summary: 'Activar o desactivar las notificaciones push',
+        description:
+          'Con enabled = false no se manda ningún push a ningún dispositivo del usuario (las suscripciones se conservan); los indicadores dentro de la app siguen igual. Responde con el valor guardado.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushPreferences' },
+              example: { enabled: false },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Preferencia guardada',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/PushPreferences' } },
+            },
+          },
+          '400': errorResponse('JSON inválido o cuerpo distinto de { enabled: boolean }'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('GET, PUT'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
           '500': errorResponse('Error interno'),
         },
       },
@@ -156,9 +371,88 @@ export const openapi = {
       UnreadChannels: {
         type: 'object',
         additionalProperties: false,
-        required: ['servers'],
+        required: ['servers', 'directs'],
         properties: {
           servers: { type: 'array', items: { $ref: '#/components/schemas/UnreadServer' } },
+          directs: { type: 'array', items: { $ref: '#/components/schemas/UnreadDirect' } },
+        },
+      },
+      UnreadDirect: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['conversationId', 'lastMessageAt', 'unreadCount'],
+        properties: {
+          conversationId: { type: 'string', format: 'uuid' },
+          lastMessageAt: {
+            type: 'string',
+            format: 'date-time',
+            description: 'Último mensaje de la conversación (de cualquiera de los dos)',
+          },
+          unreadCount: {
+            type: 'integer',
+            minimum: 1,
+            description: 'DMs recibidos posteriores al punto de lectura',
+          },
+        },
+      },
+      NotificationHistory: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['items', 'nextCursor'],
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              oneOf: [
+                { $ref: '#/components/schemas/MentionHistoryItem' },
+                { $ref: '#/components/schemas/DirectHistoryItem' },
+              ],
+              discriminator: { propertyName: 'type' },
+            },
+          },
+          nextCursor: {
+            type: 'string',
+            nullable: true,
+            description: 'Para pedir la página siguiente; null si no hay más.',
+          },
+        },
+      },
+      MentionHistoryItem: {
+        type: 'object',
+        additionalProperties: false,
+        required: [
+          'id',
+          'type',
+          'createdAt',
+          'read',
+          'serverId',
+          'channelId',
+          'messageId',
+          'authorId',
+        ],
+        properties: {
+          id: { type: 'string', example: 'mention:581d3c50-bccb-11f1-8de9-0242ac120002' },
+          type: { type: 'string', enum: ['mention'] },
+          createdAt: { type: 'string', format: 'date-time' },
+          read: { type: 'boolean' },
+          serverId: { type: 'string', format: 'uuid' },
+          channelId: { type: 'string', format: 'uuid' },
+          messageId: { type: 'string', format: 'uuid', description: 'timeuuid del mensaje' },
+          authorId: { type: 'string', format: 'uuid' },
+        },
+      },
+      DirectHistoryItem: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'type', 'createdAt', 'read', 'conversationId', 'messageId', 'senderId'],
+        properties: {
+          id: { type: 'string', example: 'dm:581d3c50-bccb-11f1-8de9-0242ac120002' },
+          type: { type: 'string', enum: ['dm'] },
+          createdAt: { type: 'string', format: 'date-time' },
+          read: { type: 'boolean' },
+          conversationId: { type: 'string', format: 'uuid' },
+          messageId: { type: 'string', format: 'uuid', description: 'timeuuid del mensaje' },
+          senderId: { type: 'string', format: 'uuid' },
         },
       },
       UnreadServer: {
@@ -177,7 +471,7 @@ export const openapi = {
       UnreadChannel: {
         type: 'object',
         additionalProperties: false,
-        required: ['channelId', 'lastMessageId', 'lastMessageAt'],
+        required: ['channelId', 'lastMessageId', 'lastMessageAt', 'mentionCount'],
         properties: {
           channelId: { type: 'string', format: 'uuid' },
           lastMessageId: {
@@ -186,6 +480,12 @@ export const openapi = {
             description: 'timeuuid del último mensaje (discordia-messaging)',
           },
           lastMessageAt: { type: 'string', format: 'date-time' },
+          mentionCount: {
+            type: 'integer',
+            minimum: 0,
+            description:
+              'Menciones al usuario en el canal posteriores a su punto de lectura (el mismo que define si el canal está sin leer).',
+          },
         },
       },
       AckReadState: {
@@ -201,6 +501,49 @@ export const openapi = {
             description: 'Último mensaje visto en el canal: UUID versión 1 (timeuuid).',
           },
         },
+      },
+      VapidPublicKey: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['publicKey'],
+        properties: {
+          publicKey: { type: 'string', description: 'Clave pública VAPID (base64url)' },
+        },
+      },
+      PushSubscription: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['endpoint', 'keys'],
+        properties: {
+          endpoint: {
+            type: 'string',
+            format: 'uri',
+            maxLength: 2048,
+            description: 'URL https del push service (FCM, Mozilla, Apple, WNS…)',
+          },
+          expirationTime: { type: 'number', nullable: true, description: 'Se ignora' },
+          keys: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['p256dh', 'auth'],
+            properties: {
+              p256dh: { type: 'string', pattern: '^[A-Za-z0-9_-]+={0,2}$', maxLength: 256 },
+              auth: { type: 'string', pattern: '^[A-Za-z0-9_-]+={0,2}$', maxLength: 256 },
+            },
+          },
+        },
+      },
+      PushUnsubscription: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['endpoint'],
+        properties: { endpoint: { type: 'string', maxLength: 2048 } },
+      },
+      PushPreferences: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['enabled'],
+        properties: { enabled: { type: 'boolean' } },
       },
       Readiness: {
         type: 'object',

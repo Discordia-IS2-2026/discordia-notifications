@@ -73,6 +73,7 @@ test('consumers against real RabbitMQ and PostgreSQL', async (t) => {
     await publisherConnection.close();
     await prisma.channel.deleteMany({ where: { channelId: { in: ids.channels } } });
     await prisma.readState.deleteMany({ where: { channelId: { in: ids.channels } } });
+    await prisma.mention.deleteMany({ where: { channelId: { in: ids.channels } } });
     await prisma.deletedServer.deleteMany({ where: { serverId: { in: ids.servers } } });
     await prisma.processedEvent.deleteMany({ where: { eventId: { in: ids.events } } });
     await disconnectPrisma();
@@ -81,6 +82,7 @@ test('consumers against real RabbitMQ and PostgreSQL', async (t) => {
   await t.test('a valid message.created ends up in channels and read_states', async () => {
     const channelId = randomUUID();
     const authorId = randomUUID();
+    const mentionedId = randomUUID();
     const eventId = randomUUID();
     ids.channels.push(channelId);
     ids.events.push(eventId);
@@ -92,7 +94,10 @@ test('consumers against real RabbitMQ and PostgreSQL', async (t) => {
       bucket: 202609,
       messageId: '6c3a1b40-9e7a-11f0-8de9-0242ac120002',
       authorId,
+      // Con servidor conocido: sin él no se guardan menciones (canal no notificable).
+      serverId: randomUUID(),
       content: 'no se persiste',
+      mentions: [mentionedId],
       edited: false,
       deleted: false,
       createdAt: '2026-09-30T12:00:00.000Z',
@@ -105,6 +110,18 @@ test('consumers against real RabbitMQ and PostgreSQL', async (t) => {
       prisma.readState.findUnique({ where: { userId_channelId: { userId: authorId, channelId } } }),
     );
     assert.equal(readState.lastReadAt.toISOString(), '2026-09-30T12:00:00.000Z');
+    const mention = await waitFor(() =>
+      prisma.mention.findUnique({
+        where: {
+          userId_messageId: {
+            userId: mentionedId,
+            messageId: '6c3a1b40-9e7a-11f0-8de9-0242ac120002',
+          },
+        },
+      }),
+    );
+    assert.equal(mention.channelId, channelId);
+    assert.equal(mention.authorId, authorId);
     assert.ok(await prisma.processedEvent.findUnique({ where: { eventId } }));
   });
 

@@ -19,6 +19,27 @@ export interface AppConfig {
   };
   /** Mismo secreto compartido con discordia-gateway, discordia-users y discordia-messaging. */
   jwtSecret: string;
+  push: PushConfig;
+  /** Centro de notificaciones (GET /read-states/history). */
+  history: {
+    /** Ventana del historial: solo menciones y DMs de los últimos N días. */
+    days: number;
+  };
+}
+
+/** Claves VAPID de Web Push (`npx web-push generate-vapid-keys`). */
+export interface VapidConfig {
+  publicKey: string;
+  privateKey: string;
+  /** Contacto del servicio para el push service: `mailto:` (o `https:`). */
+  subject: string;
+}
+
+export interface PushConfig {
+  /** null: push deshabilitado (falta alguna VAPID_*). No afecta /readyz. */
+  vapid: VapidConfig | null;
+  /** Variables VAPID_* que faltan, para el warn del arranque. */
+  missing: string[];
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -39,6 +60,14 @@ const intFromEnv = (env: Env, name: string, fallback: number): number => {
   return value;
 };
 
+const positiveIntFromEnv = (env: Env, name: string, fallback: number): number => {
+  const value = intFromEnv(env, name, fallback);
+  if (value < 1) {
+    throw new Error(`Invalid value for ${name}: expected a positive integer, got "${env[name]}"`);
+  }
+  return value;
+};
+
 // Helper function to get required environment variables, throwing an error if they are missing
 const requiredEnv = (env: Env, name: string): string => {
   const value = env[name];
@@ -48,6 +77,31 @@ const requiredEnv = (env: Env, name: string): string => {
   }
 
   return value;
+};
+
+const VAPID_VARIABLES = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT'] as const;
+
+/**
+ * Push opcional: con las tres VAPID_* se habilita; si falta alguna, queda
+ * deshabilitado (el arranque lo avisa). Un subject presente pero mal formado
+ * sí falla rápido: es un error de configuración, no una ausencia.
+ */
+const loadPushConfig = (env: Env): PushConfig => {
+  const missing = VAPID_VARIABLES.filter((name) => !env[name]);
+  if (missing.length > 0) return { vapid: null, missing };
+
+  const subject = env.VAPID_SUBJECT as string;
+  if (!/^(mailto:|https:\/\/)\S+$/.test(subject)) {
+    throw new Error('Invalid value for VAPID_SUBJECT: expected a mailto: or https: URL');
+  }
+  return {
+    vapid: {
+      publicKey: env.VAPID_PUBLIC_KEY as string,
+      privateKey: env.VAPID_PRIVATE_KEY as string,
+      subject,
+    },
+    missing: [],
+  };
 };
 
 export const loadConfig = (env: Env): AppConfig => ({
@@ -67,6 +121,10 @@ export const loadConfig = (env: Env): AppConfig => ({
     url: requiredEnv(env, 'REDIS_URL'),
   },
   jwtSecret: requiredEnv(env, 'JWT_SECRET'),
+  push: loadPushConfig(env),
+  history: {
+    days: positiveIntFromEnv(env, 'NOTIFICATION_HISTORY_DAYS', 30),
+  },
 });
 
 export const config: AppConfig = loadConfig(process.env);

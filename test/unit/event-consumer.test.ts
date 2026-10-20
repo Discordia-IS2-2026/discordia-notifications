@@ -331,7 +331,8 @@ test('servers and messaging consumers bind their own queues to the expected rout
       'server.reactivated',
     ],
   );
-  assert.deepEqual([...MESSAGING_ROUTING_KEYS], ['message.created']);
+  // Solo dm.created de los DMs: dm.updated, dm.deleted y dm.reaction.* traen content.
+  assert.deepEqual([...MESSAGING_ROUTING_KEYS], ['message.created', 'dm.created']);
 
   for (const { setup, queue, exchange, keys } of cases) {
     const { channel, calls } = fakeChannel();

@@ -6,12 +6,15 @@ import { serverRoom, userRoom } from './rooms.js';
 // Contrato de cada evento: docs/contracts/socket-events.md.
 
 export const CHANNEL_ACTIVITY = 'channel.activity';
+export const MENTION_RECEIVED = 'mention.received';
 export const READ_STATE_UPDATED = 'read_state.updated';
 export const MEMBERSHIP_REVOKED = 'membership.revoked';
 export const MEMBER_REMOVED = 'member.removed';
 export const MEMBER_ADDED = 'member.added';
 export const SERVER_SUSPENDED = 'server.suspended';
 export const SERVER_REACTIVATED = 'server.reactivated';
+export const DM_ACTIVITY = 'dm.activity';
+export const DM_READ_STATE_UPDATED = 'dm_read_state.updated';
 
 export interface ChannelActivity {
   serverId: string;
@@ -27,7 +30,34 @@ export type RealtimeEffect =
   | { type: 'membership.joined'; userId: string; serverId: string }
   | { type: 'membership.left'; userId: string; serverId: string; reason: string; revokedAt: Date }
   | { type: 'server.closed'; serverId: string }
-  | { type: 'server.suspension'; serverId: string; suspended: boolean };
+  | { type: 'server.suspension'; serverId: string; suspended: boolean }
+  | {
+      type: 'mention.received';
+      userId: string;
+      serverId: string;
+      channelId: string;
+      messageId: string;
+      authorId: string;
+      /** createdAt del mensaje (no el momento de la inserción). */
+      createdAt: Date;
+    }
+  /** DM nuevo para el destinatario (userId). */
+  | {
+      type: 'dm.activity';
+      userId: string;
+      conversationId: string;
+      senderId: string;
+      messageId: string;
+      createdAt: Date;
+    }
+  /** El punto de lectura de userId en la conversación avanzó (su propio DM). */
+  | {
+      type: 'dm.read';
+      userId: string;
+      conversationId: string;
+      lastReadAt: Date;
+      unreadCount: number;
+    };
 
 /**
  * Emisiones y cambios de rooms. Ningún método tira: un fallo se loguea en warn
@@ -36,8 +66,15 @@ export type RealtimeEffect =
  */
 export interface RealtimeNotifier {
   publish(effects: readonly RealtimeEffect[]): void;
-  channelRead(userId: string, channelId: string, lastReadAt: Date): void;
+  /** mentionCount: menciones del canal que siguen sin leer después del ack. */
+  channelRead(userId: string, channelId: string, lastReadAt: Date, mentionCount: number): void;
+  /**
+   * Sin mentionCount: "todo leído" deja en 0 las menciones de todos los canales
+   * y los DMs sin leer de todas las conversaciones.
+   */
   allRead(userId: string, readAllAt: Date): void;
+  /** unreadCount: DMs de la conversación que siguen sin leer después del ack. */
+  directRead(userId: string, conversationId: string, lastReadAt: Date, unreadCount: number): void;
 }
 
 /** Lo único que se usa de Socket.IO: con el redis-adapter alcanza a todas las instancias. */
@@ -53,6 +90,20 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
       logger.warn({ err: error, event, ...ids }, 'realtime event failed');
     }
   };
+
+  const emitDirectRead = (
+    userId: string,
+    conversationId: string,
+    lastReadAt: Date,
+    unreadCount: number,
+  ): void =>
+    attempt(DM_READ_STATE_UPDATED, { userId, conversationId }, () => {
+      io.to(userRoom(userId)).emit(DM_READ_STATE_UPDATED, {
+        conversationId,
+        lastReadAt: lastReadAt.toISOString(),
+        unreadCount,
+      });
+    });
 
   const apply = (effect: RealtimeEffect): void => {
     switch (effect.type) {
@@ -117,22 +168,52 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         });
         return;
       }
+      case 'mention.received': {
+        const { userId, serverId, channelId, messageId, authorId, createdAt } = effect;
+        attempt(effect.type, { userId, serverId, channelId }, () => {
+          io.to(userRoom(userId)).emit(MENTION_RECEIVED, {
+            serverId,
+            channelId,
+            messageId,
+            authorId,
+            createdAt: createdAt.toISOString(),
+          });
+        });
+        return;
+      }
+      case 'dm.activity': {
+        const { userId, conversationId, senderId, messageId, createdAt } = effect;
+        attempt(DM_ACTIVITY, { userId, conversationId }, () => {
+          io.to(userRoom(userId)).emit(DM_ACTIVITY, {
+            conversationId,
+            senderId,
+            messageId,
+            createdAt: createdAt.toISOString(),
+          });
+        });
+        return;
+      }
+      case 'dm.read':
+        emitDirectRead(effect.userId, effect.conversationId, effect.lastReadAt, effect.unreadCount);
+        return;
     }
   };
 
   return {
     publish: (effects) => effects.forEach(apply),
-    channelRead: (userId, channelId, lastReadAt) =>
+    channelRead: (userId, channelId, lastReadAt, mentionCount) =>
       attempt(READ_STATE_UPDATED, { userId, channelId }, () => {
         io.to(userRoom(userId)).emit(READ_STATE_UPDATED, {
           channelId,
           lastReadAt: lastReadAt.toISOString(),
+          mentionCount,
         });
       }),
     allRead: (userId, readAllAt) =>
       attempt(READ_STATE_UPDATED, { userId }, () => {
         io.to(userRoom(userId)).emit(READ_STATE_UPDATED, { readAllAt: readAllAt.toISOString() });
       }),
+    directRead: emitDirectRead,
   };
 };
 
@@ -141,4 +222,5 @@ export const noopNotifier: RealtimeNotifier = {
   publish: () => undefined,
   channelRead: () => undefined,
   allRead: () => undefined,
+  directRead: () => undefined,
 };

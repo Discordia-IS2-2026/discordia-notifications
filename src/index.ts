@@ -15,6 +15,9 @@ import {
   initRedisClients,
 } from './infra/redis.js';
 import { loggerFor } from './logging/logger.js';
+import { createPushNotifier, noopPushNotifier } from './push/notifier.js';
+import { createPushRepository } from './push/push.repository.js';
+import { createWebPushSender } from './push/web-push-sender.js';
 import { createReadStatesRepository } from './read-states/read-states.repository.js';
 import { createServerMembershipLookup } from './realtime/memberships.js';
 import { createRealtimeNotifier } from './realtime/notifier.js';
@@ -42,6 +45,24 @@ const main = async (): Promise<void> => {
   });
   const realtime = createRealtimeNotifier(io, loggerFor('realtime'));
 
+  // Push opcional: sin VAPID no se manda nada, pero la API de suscripciones y
+  // preferencias sigue andando. /readyz no depende de esto.
+  const pushRepository = createPushRepository(prisma);
+  const { vapid } = config.push;
+  if (!vapid) {
+    logger.warn(
+      { missing: config.push.missing },
+      'push notifications disabled: VAPID not configured',
+    );
+  }
+  const push = vapid
+    ? createPushNotifier({
+        repository: pushRepository,
+        sender: createWebPushSender(vapid),
+        logger: loggerFor('push'),
+      })
+    : noopPushNotifier;
+
   // Consumidores registrados antes de start(): se aplican en cada (re)conexión.
   // El prefetch (10) lo fija RabbitMQConnection sobre el channel compartido.
   const rabbitmq = new RabbitMQConnection(config.rabbitmq.url, loggerFor('rabbitmq'));
@@ -59,6 +80,7 @@ const main = async (): Promise<void> => {
       exchange: config.rabbitmq.messagingExchange,
       logger: loggerFor('messaging-consumer'),
       realtime,
+      push,
     }),
   );
   await rabbitmq.start();
@@ -71,6 +93,8 @@ const main = async (): Promise<void> => {
     readiness,
     readStates: createReadStatesRepository(prisma),
     realtime,
+    history: { days: config.history.days },
+    push: { repository: pushRepository, vapidPublicKey: vapid?.publicKey ?? null },
   });
   io.attach(server);
 
@@ -99,6 +123,8 @@ const main = async (): Promise<void> => {
       await io.close();
       // Después de cerrar los sockets: el adapter usa Redis hasta ese momento.
       await rabbitmq.close();
+      // Los push en curso usan la base: antes de desconectar Prisma.
+      await push.drain();
       await closeRedisClients();
       await disconnectPrisma();
       logger.info('shutdown complete');

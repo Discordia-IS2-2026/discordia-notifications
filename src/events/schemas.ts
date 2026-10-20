@@ -64,9 +64,35 @@ export const messageCreatedSchema = z.object({
   messageId: id,
   authorId: id,
   createdAt: timestamp,
-  // Todavía no lo publica messaging; cuando llegue, se usa.
+  // Ids ya validados por messaging contra los miembros del servidor. Un messaging
+  // sin actualizar no lo manda: default [] (ver docs/contracts/consumed-events.md).
+  mentions: z.array(id).default([]),
+  // CA3: messaging lo manda cuando @everyone fue aceptado. El fan-out ya usa
+  // `mentions` expandido; se declara para documentar el contrato y validar el
+  // tipo si viene. Un messaging viejo no lo manda (optional).
+  mentionsEveryone: z.boolean().optional(),
+  // Messaging lo publica cuando su chequeo de membresía lo devuelve; sigue siendo
+  // opcional (un evento sin él se aplica igual, sin atribuir el canal a un servidor).
   serverId: id.nullish(),
 });
+
+// dm.created: mensaje directo nuevo. Sin content por contrato (y si llegara, el
+// objeto lo descarta). Nunca se publica con bloqueo ni para reintentos.
+// dm.updated, dm.deleted y dm.reaction.* no se consumen: traen el content.
+export const dmCreatedSchema = z
+  .object({
+    eventId: id,
+    type: z.literal('dm.created'),
+    conversationId: id,
+    messageId: id,
+    senderId: id,
+    recipientId: id,
+    createdAt: timestamp,
+  })
+  .refine((event) => event.senderId.toLowerCase() !== event.recipientId.toLowerCase(), {
+    message: 'senderId and recipientId must differ',
+    path: ['recipientId'],
+  });
 
 export type MembershipAddedEvent = z.infer<typeof membershipAddedSchema>;
 export type MembershipRevokedEvent = z.infer<typeof membershipRevokedSchema>;
@@ -75,6 +101,10 @@ export type ChannelDeletedEvent = z.infer<typeof channelDeletedSchema>;
 export type ServerSuspendedEvent = z.infer<typeof serverSuspendedSchema>;
 export type ServerReactivatedEvent = z.infer<typeof serverReactivatedSchema>;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
+export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
+
+/** Lo que llega por la cola de messaging: mensajes de canal y DMs nuevos. */
+export type MessagingEvent = MessageCreatedEvent | DmCreatedEvent;
 
 export type ServersEvent =
   | MembershipAddedEvent
@@ -84,4 +114,4 @@ export type ServersEvent =
   | ServerSuspendedEvent
   | ServerReactivatedEvent;
 
-export type ConsumedEvent = ServersEvent | MessageCreatedEvent;
+export type ConsumedEvent = ServersEvent | MessagingEvent;

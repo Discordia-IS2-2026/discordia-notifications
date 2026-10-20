@@ -66,3 +66,62 @@ test('loadConfig rejects a non-integer PORT', () => {
     message: 'Invalid value for PORT: expected an integer, got "abc"',
   });
 });
+
+const vapidEnv = {
+  VAPID_PUBLIC_KEY: 'public-key',
+  VAPID_PRIVATE_KEY: 'private-key',
+  VAPID_SUBJECT: 'mailto:equipo@discordia.local',
+};
+
+test('loadConfig leaves push disabled when no VAPID variable is set', () => {
+  assert.deepEqual(loadConfig(baseEnv).push, {
+    vapid: null,
+    missing: ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT'],
+  });
+});
+
+test('loadConfig enables push with the three VAPID variables', () => {
+  assert.deepEqual(loadConfig({ ...baseEnv, ...vapidEnv }).push, {
+    vapid: { publicKey: 'public-key', privateKey: 'private-key', subject: vapidEnv.VAPID_SUBJECT },
+    missing: [],
+  });
+  const https = loadConfig({ ...baseEnv, ...vapidEnv, VAPID_SUBJECT: 'https://discordia.app' });
+  assert.equal(https.push.vapid?.subject, 'https://discordia.app');
+});
+
+for (const name of ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT'] as const) {
+  test(`loadConfig disables push (without failing) when ${name} is missing or empty`, () => {
+    for (const value of [undefined, '']) {
+      const { push } = loadConfig({ ...baseEnv, ...vapidEnv, [name]: value });
+      assert.deepEqual(push, { vapid: null, missing: [name] });
+    }
+  });
+}
+
+test('loadConfig rejects a VAPID_SUBJECT that is not mailto: nor https:', () => {
+  for (const subject of ['equipo@discordia.local', 'http://discordia.app', 'mailto:']) {
+    assert.throws(() => loadConfig({ ...baseEnv, ...vapidEnv, VAPID_SUBJECT: subject }), {
+      message: 'Invalid value for VAPID_SUBJECT: expected a mailto: or https: URL',
+    });
+  }
+});
+
+test('loadConfig keeps a 30-day notification history by default', () => {
+  assert.equal(loadConfig(baseEnv).history.days, 30);
+  assert.equal(loadConfig({ ...baseEnv, NOTIFICATION_HISTORY_DAYS: '' }).history.days, 30);
+});
+
+test('loadConfig reads NOTIFICATION_HISTORY_DAYS', () => {
+  assert.equal(loadConfig({ ...baseEnv, NOTIFICATION_HISTORY_DAYS: '7' }).history.days, 7);
+});
+
+test('loadConfig rejects a NOTIFICATION_HISTORY_DAYS that is not a positive integer', () => {
+  assert.throws(() => loadConfig({ ...baseEnv, NOTIFICATION_HISTORY_DAYS: 'week' }), {
+    message: 'Invalid value for NOTIFICATION_HISTORY_DAYS: expected an integer, got "week"',
+  });
+  for (const value of ['0', '-3']) {
+    assert.throws(() => loadConfig({ ...baseEnv, NOTIFICATION_HISTORY_DAYS: value }), {
+      message: `Invalid value for NOTIFICATION_HISTORY_DAYS: expected a positive integer, got "${value}"`,
+    });
+  }
+});

@@ -80,9 +80,100 @@ model ReadState {
 
 /// Preferencias por usuario. read_all_at: "marcar todo como leído"; entra en el
 /// GREATEST del señalador junto con read_states.last_read_at y joined_at.
+/// push_enabled: si se le mandan notificaciones push (GET/PUT /push/preferences).
+/// No afecta los no leídos ni los eventos de Socket.IO.
 model UserSetting {
-  userId    String    @id @map("user_id") @db.Uuid
-  readAllAt DateTime? @map("read_all_at") @db.Timestamptz(6)
+  userId      String    @id @map("user_id") @db.Uuid
+  readAllAt   DateTime? @map("read_all_at") @db.Timestamptz(6)
+  pushEnabled Boolean   @default(true) @map("push_enabled")
 
   @@map("user_settings")
+}
+
+/// Notificación por mención: una fila por usuario mencionado en un message.created
+/// (`mentions` ya validado por messaging). Idempotente por (user_id, message_id).
+/// Es el respaldo persistido del aviso `mention.received`. No guarda estado de
+/// lectura: una mención está leída cuando el punto de lectura del canal
+/// (GREATEST(last_read_at, read_all_at, joined_at), el mismo de read-states) es
+/// posterior o igual a su created_at.
+/// Solo se insertan en canales vivos con server_id conocido (las mismas
+/// condiciones que channel.activity); server_id sigue nullable en el esquema.
+/// Índice (user_id, channel_id, created_at): mentionCount por canal en GET
+/// /read-states y en el ack. Índice (user_id, created_at DESC, message_id DESC):
+/// historial del centro de notificaciones (GET /read-states/history).
+model Mention {
+  userId    String   @map("user_id") @db.Uuid
+  messageId String   @map("message_id") @db.Uuid
+  serverId  String?  @map("server_id") @db.Uuid
+  channelId String   @map("channel_id") @db.Uuid
+  authorId  String   @map("author_id") @db.Uuid
+  createdAt DateTime @map("created_at") @db.Timestamptz(6)
+
+  @@id([userId, messageId])
+  @@index([userId, channelId, createdAt])
+  @@index([userId, createdAt(sort: Desc), messageId(sort: Desc)])
+  @@map("mentions")
+}
+
+/// Conversación de mensajes directos (dm.created de discordia-messaging): siempre
+/// dos participantes fijos, guardados ordenados (first_user_id < second_user_id).
+/// last_message_at solo avanza (GREATEST): un evento viejo que llega tarde no lo
+/// retrocede. Es el "canal sin servidor" de los DMs.
+model DirectConversation {
+  conversationId String   @id @map("conversation_id") @db.Uuid
+  firstUserId    String   @map("first_user_id") @db.Uuid
+  secondUserId   String   @map("second_user_id") @db.Uuid
+  lastMessageAt  DateTime @map("last_message_at") @db.Timestamptz(6)
+
+  @@map("direct_conversations")
+}
+
+/// Punto de lectura de cada participante en cada conversación: lo mueven el ack
+/// de DM y los mensajes propios. Separado de read_states (canales) a propósito.
+model DirectReadState {
+  userId         String   @map("user_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  lastReadAt     DateTime @map("last_read_at") @db.Timestamptz(6)
+
+  @@id([userId, conversationId])
+  @@map("direct_read_states")
+}
+
+/// Un DM recibido: una fila por (destinatario, mensaje), idempotente por la PK.
+/// Sin estado de lectura propio: está sin leer si created_at >
+/// GREATEST(direct_read_states.last_read_at, user_settings.read_all_at).
+/// Índice (recipient_id, conversation_id, created_at): unreadCount por conversación.
+/// Índice (recipient_id, created_at DESC, message_id DESC): historial del centro de
+/// notificaciones.
+model DirectInboxMessage {
+  recipientId    String   @map("recipient_id") @db.Uuid
+  messageId      String   @map("message_id") @db.Uuid
+  conversationId String   @map("conversation_id") @db.Uuid
+  senderId       String   @map("sender_id") @db.Uuid
+  createdAt      DateTime @map("created_at") @db.Timestamptz(6)
+
+  @@id([recipientId, messageId])
+  @@index([recipientId, conversationId, createdAt])
+  @@index([recipientId, createdAt(sort: Desc), messageId(sort: Desc)])
+  @@map("direct_inbox")
+}
+
+/// Suscripción de push de un dispositivo o navegador (POST /push/subscriptions).
+/// kind: 'web' (Web Push con VAPID), con CHECK escrito a mano en la migración;
+/// pensado para sumar 'expo'. endpoint es único: si lo registra otro usuario
+/// (otra sesión en el mismo navegador), la suscripción pasa a él. Se borra al
+/// desuscribirse o cuando el push service responde 404/410.
+model PushSubscription {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  kind      String   @default("web")
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@index([userId])
+  @@map("push_subscriptions")
 }

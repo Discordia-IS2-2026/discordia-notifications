@@ -223,8 +223,53 @@ test('parses a flat message.created and drops content and unused fields', () => 
     messageId,
     authorId: userId,
     createdAt: new Date('2026-09-30T12:34:56.789Z'),
+    mentions: [],
   });
   assert.equal('content' in result.event, false);
+});
+
+test('message.created keeps mentions as a structured list and drops content', () => {
+  const mentioned = randomUUID();
+  const body = messageCreated({ mentions: [mentioned, mentioned] });
+
+  const result = parseMessagingEvent('message.created', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event.mentions, [mentioned, mentioned]);
+  assert.equal('content' in result.event, false);
+});
+
+test('message.created accepts mentionedRoles and fan-out keeps using mentions', () => {
+  // CA2: messaging expande el rol a sus miembros en `mentions`; notifications no
+  // necesita el rol para el fan-out y lo descarta al parsear (no se persiste).
+  const mentioned = randomUUID();
+  const role = randomUUID();
+  const body = messageCreated({ mentions: [mentioned], mentionedRoles: [role] });
+
+  const result = parseMessagingEvent('message.created', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event.mentions, [mentioned]);
+  assert.equal('mentionedRoles' in result.event, false);
+});
+
+test('message.created accepts mentionsEveryone and fan-out keeps using expanded mentions (CA3)', () => {
+  const mentioned = randomUUID();
+  const body = messageCreated({ mentions: [mentioned], mentionsEveryone: true });
+
+  const result = parseMessagingEvent('message.created', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event.mentions, [mentioned]);
+  assert.equal(result.event.mentionsEveryone, true);
+});
+
+test('message.created defaults mentions to [] when messaging does not send it', () => {
+  const result = parseMessagingEvent('message.created', json(messageCreated()));
+  assert.equal(result.ok && result.event.mentions.length, 0);
 });
 
 test('message.created accepts an optional serverId', () => {
@@ -243,6 +288,8 @@ const invalidMessagingCases: Array<[string, Record<string, unknown>, RegExp]> = 
   ['messageId that is not a uuid', { messageId: '123' }, /messageId: invalid_format/],
   ['authorId as a number', { authorId: 7 }, /authorId: invalid_type/],
   ['createdAt that is not ISO 8601', { createdAt: 'yesterday' }, /createdAt: invalid_format/],
+  ['mentions with a non-uuid', { mentions: ['nope'] }, /mentions\.0: invalid_format/],
+  ['mentions that is not an array', { mentions: 'nope' }, /mentions: invalid_type/],
   ['wrong type', { type: 'message.deleted' }, /type: invalid_value/],
 ];
 
@@ -269,4 +316,74 @@ test('server.suspended never keeps the staff reason nor the channel list', () =>
     serverId,
     suspendedAt: new Date('2026-10-16T12:00:00.000Z'),
   });
+});
+
+const dmCreated = (overrides: Record<string, unknown> = {}) => ({
+  eventId: randomUUID(),
+  type: 'dm.created',
+  conversationId: randomUUID(),
+  messageId,
+  senderId: userId,
+  recipientId: randomUUID(),
+  createdAt: '2026-10-20T12:00:00.000Z',
+  ...overrides,
+});
+
+test('parses dm.created with exactly the contract fields', () => {
+  const body = dmCreated();
+
+  const result = parseMessagingEvent('dm.created', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event, {
+    eventId: body.eventId,
+    type: 'dm.created',
+    conversationId: body.conversationId,
+    messageId,
+    senderId: userId,
+    recipientId: body.recipientId,
+    createdAt: new Date('2026-10-20T12:00:00.000Z'),
+  });
+});
+
+test('dm.created drops content and any extra field', () => {
+  const result = parseMessagingEvent(
+    'dm.created',
+    json(dmCreated({ content: 'texto privado', message: { content: 'x' }, edited: false })),
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal('content' in result.event, false);
+  assert.equal('message' in result.event, false);
+  assert.equal('edited' in result.event, false);
+});
+
+test('dm.created with senderId === recipientId is rejected (case-insensitive)', () => {
+  const result = parseMessagingEvent(
+    'dm.created',
+    json(dmCreated({ senderId: userId, recipientId: userId.toUpperCase() })),
+  );
+
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.reason, /recipientId: custom/);
+});
+
+test('dm.created without a required field or with a bad timestamp is rejected', () => {
+  for (const field of ['conversationId', 'messageId', 'senderId', 'recipientId', 'createdAt']) {
+    const body: Record<string, unknown> = dmCreated();
+    delete body[field];
+    assert.equal(parseMessagingEvent('dm.created', json(body)).ok, false, field);
+  }
+  assert.equal(parseMessagingEvent('dm.created', json(dmCreated({ createdAt: 'ayer' }))).ok, false);
+});
+
+test('other DM events are unknown to the messaging parser (they carry content)', () => {
+  for (const type of ['dm.updated', 'dm.deleted', 'dm.reaction.added', 'dm.reaction.removed']) {
+    const result = parseMessagingEvent(type, json(dmCreated({ type })));
+    assert.equal(result.ok, false, type);
+    if (!result.ok) assert.match(result.reason, /unknown event type/);
+  }
 });

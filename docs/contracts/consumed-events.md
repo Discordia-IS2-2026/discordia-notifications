@@ -3,7 +3,8 @@
 Este servicio mantiene una proyección local (membresías, canales y señaladores de
 lectura) para calcular los "no leídos": compara la última actividad de cada canal
 (`channels.last_message_at`) con hasta cuándo leyó cada usuario
-(`read_states.last_read_at`). No publica eventos en RabbitMQ. Los efectos de tiempo real
+(`read_states.last_read_at`), y lo mismo para las conversaciones de mensajes directos.
+No publica eventos en RabbitMQ. Los efectos de tiempo real
 (rooms y `channel.activity`) están en [`socket-events.md`](socket-events.md).
 
 ## Colas
@@ -11,7 +12,7 @@ lectura) para calcular los "no leídos": compara la última actividad de cada ca
 | Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                            |
 | ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated` |
-| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`                                                                                                       |
+| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                         |
 
 Ambas colas son durables y tienen su DLQ: `<cola>.dlq`, detrás del exchange
 `discordia.notifications.dlx` (direct, routing key = nombre de la cola).
@@ -88,7 +89,8 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
 - **Efecto:** upsert en `server_suspensions` (`suspended` true/false) solo si el
   timestamp es más nuevo que el `occurred_at` guardado: una suspensión que llega tarde
   después de la reactivación (o al revés) se ignora. Toma el lock del servidor.
-- Mientras `suspended` es true, `GET /read-states` no devuelve canales de ese servidor.
+- Mientras `suspended` es true, `GET /read-states` no devuelve canales de ese servidor
+  ni `GET /read-states/history` sus menciones (el filtro está en `channelReadPoints`).
   No se tocan membresías, canales ni señaladores: al reactivarse vuelve a aparecer
   como estaba.
 - Emite `server.suspended` / `server.reactivated` a `server:{serverId}` (ver
@@ -110,9 +112,16 @@ Evento plano, sin envoltura (`publishEvent` en
 ### `message.created`
 
 - **Campos usados:** `eventId`, `channelId`, `messageId` (timeuuid), `authorId`,
-  `createdAt` y `serverId` (opcional: hoy messaging no lo publica).
-- **Campos ignorados:** `bucket`, `edited`, `deleted` y `clientMsgId`. **`content`**
-  se descarta al parsear: no se persiste ni se loguea.
+  `createdAt`, `mentions` (opcional: `[]` si no hay) y `serverId` (messaging lo publica
+  cuando su chequeo de membresía lo devuelve; sigue siendo opcional).
+- **Campos ignorados:** `bucket`, `edited`, `deleted`, `mentionedRoles`, `mentionsEveryone`
+  y `clientMsgId`. **`content`** se descarta al parsear: no se persiste ni se loguea.<br>
+  `mentions` son ids ya validados por messaging contra los miembros del servidor: es un
+  dato estructurado, no el `content`, así que sí se consume. Con CA2 (mención a roles) y
+  CA3 (`@everyone`), `mentions` ya viene **expandido** con los miembros de los roles
+  aceptados o con todos los miembros del servidor, así que el fan-out de abajo no cambia;
+  `mentionedRoles` y `mentionsEveryone` se aceptan pero se descartan porque la
+  notificación es por usuario y no necesita metadata de la mención.
 - **Efecto:**
   - Upsert en `channels`: `last_message_id` y `last_message_at` se actualizan solo si
     `createdAt` es posterior al `last_message_at` existente (o si es NULL).
@@ -123,3 +132,51 @@ Evento plano, sin envoltura (`publishEvent` en
   - Upsert en `read_states` del autor con
     `last_read_at = GREATEST(existente, createdAt)`: tu propio mensaje no te deja el
     canal como no leído.
+  - Por cada id de `mentions` (excluyendo al `authorId`): inserta una fila en `mentions`
+    (una notificación por usuario mencionado, idempotente por `(user_id, message_id)`),
+    **solo si el canal, tal como quedó, está vivo**: con `server_id` conocido y sin
+    `deleted_at` (la misma condición que `channel.activity`; un `server.deleted` también
+    marca sus canales). El `server_id` de la fila es el del canal. Las menciones de un
+    mensaje viejo (que no avanza el canal) también se guardan.
+  - La mención no guarda estado de lectura: está leída cuando el punto de lectura del
+    canal (`GREATEST(last_read_at, read_all_at, joined_at)`) alcanza su `created_at`.
+
+### `dm.created`
+
+Mensaje directo nuevo (contrato en `discordia-messaging`,
+`docs/contracts/direct-messages.contract.md`). Evento plano, como `message.created`:
+
+```json
+{
+  "eventId": "uuid",
+  "type": "dm.created",
+  "conversationId": "uuid",
+  "messageId": "timeuuid",
+  "senderId": "uuid",
+  "recipientId": "uuid",
+  "createdAt": "ISO"
+}
+```
+
+- **Campos usados:** todos. No trae `content`, y si trajera algún campo de más, el
+  parseo lo descarta. Se rechaza (DLQ) si `senderId` es igual a `recipientId`.
+- **Garantías de messaging:** se publica solo para mensajes nuevos (no para reintentos,
+  ediciones, borrados ni reacciones), nunca si hay un bloqueo, y después de guardar el
+  mensaje. Es best effort, sin outbox: si el broker falla, el DM existe pero no llega acá.
+- **No se consumen** `dm.updated`, `dm.deleted` ni `dm.reaction.*`: traen el contenido del
+  mensaje (o su snapshot). Por eso un DM borrado sigue contando hasta que se lee.
+- **Efecto** (`applyDmCreated`):
+  - Upsert en `direct_conversations` con los participantes ordenados
+    (`LEAST`/`GREATEST`): `last_message_at` solo avanza si `createdAt` es posterior.
+  - Upsert en `direct_read_states` del remitente con
+    `last_read_at = GREATEST(existente, createdAt)`: su propio DM no le queda sin leer y,
+    además, lee lo que tenía de la otra persona hasta ese momento.
+  - Inserta la fila del destinatario en `direct_inbox`, idempotente por
+    `(recipient_id, message_id)`: el mismo mensaje con otro `eventId` no duplica.
+  - Si los participantes del evento no coinciden con los de la conversación ya guardada
+    (messaging deriva `conversationId` del par), no se guarda nada: evento inconsistente.
+  - Sin lock: cada sentencia es un upsert atómico de una fila y no hay un invariante
+    entre tablas (a diferencia de los eventos con `serverId`).
+- **Bloqueos:** messaging no publica eventos de bloqueo. Los DMs recibidos antes de un
+  bloqueo siguen contando como sin leer hasta que se lee la conversación (limitación
+  aceptada, ver [ADR 0002](../adr/ADR-0002-dm-notifications.md)).
