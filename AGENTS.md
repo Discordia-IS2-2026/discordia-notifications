@@ -15,6 +15,8 @@ src/
   docs/                    openapi.ts (contrato) y routes.ts (/openapi.json y Swagger UI en /docs)
   read-states/             API REST: controller, dto del ack, repository (SQL), timeuuid.ts y
                            unread-directs.ts (definición única de "DM sin leer")
+  push/                    Web Push: controller + dto (/push), repository (SQL), payload.ts
+                           (textos y rutas), notifier.ts (PushNotifier) y web-push-sender.ts
   health/                  liveness.ts y readiness.ts (no comparten código), dependency-checks.ts
   infra/database/prisma.ts PrismaClient con @prisma/adapter-pg
   infra/rabbitmq/          connection.ts (reconexión + setups) y topology.ts (cola + DLQ)
@@ -104,6 +106,18 @@ read_all_at)`, sin joined_at. De messaging solo se consume `dm.created`: `dm.upd
   - El notifier nunca tira: un fallo va a `warn` y no afecta el ack ni el HTTP.
   - Logs: solo tipo de evento e ids. Nunca el contenido de un mensaje.
   - Evento nuevo: documentarlo en `docs/contracts/socket-events.md` en el mismo cambio.
+- Push (`src/push/`, ADR 0003):
+  - Mismo patrón que Socket.IO: las proyecciones devuelven `push` junto a `effects` (un
+    efecto por fila nueva en `mentions` o `direct_inbox`) y `createEventProcessor` lo
+    publica después del commit, solo si el evento se aplicó.
+  - Todo envío pasa por `PushNotifier`, que se inyecta (`messagingConsumer({ push })`). En
+    tests: sender falso o `noopPushNotifier`. Nunca tira ni bloquea el procesamiento.
+  - Payload sin contenido de mensajes ni nombres: textos genéricos, ids y la ruta del
+    front (`docs/contracts/push-notifications.md`). Conteos con `unreadChannels` y
+    `unreadDirects` (no hay otra definición de "sin leer").
+  - Logs solo con ids: nunca el endpoint de la suscripción ni sus claves.
+  - Sin VAPID_* el push queda deshabilitado (`noopPushNotifier`); `/readyz` no depende de
+    eso. El ack, el ack-all y las preferencias no disparan push.
 - Tests: `node:test` + `tsx`. Gate de cobertura del 70% (líneas, branches y funciones)
   en `npm run test:coverage`. Inyectar dependencias en lugar de usar módulos globales
   para poder testear sin infraestructura.

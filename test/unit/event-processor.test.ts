@@ -13,6 +13,8 @@ import type {
   ServersEvent,
 } from '../../src/events/schemas.js';
 import type { ChannelRow, Tx } from '../../src/projections/projections.js';
+import { createPushNotifier } from '../../src/push/notifier.js';
+import type { PushEffect, PushNotifier } from '../../src/push/notifier.js';
 import { createRealtimeNotifier } from '../../src/realtime/notifier.js';
 import type { RealtimeEffect, RealtimeNotifier } from '../../src/realtime/notifier.js';
 import { fakeIo, spyLogger } from '../helpers/fake-io.js';
@@ -186,7 +188,11 @@ test('message.created updates the channel and the author read state', async () =
   const event = messageCreated();
   const fake = fakeTx([0], [[channelRow(event, { serverId: null })]]);
 
-  assert.deepEqual(await projectMessagingEvent(fake.tx, event), { changed: 1, effects: [] });
+  assert.deepEqual(await projectMessagingEvent(fake.tx, event), {
+    changed: 1,
+    effects: [],
+    push: [],
+  });
   // Sin serverId no hay servidor que bloquear.
   assert.equal(fake.statements.length, 2);
   assert.match(fake.statements[0] ?? '', /INSERT INTO channels AS c .* RETURNING/);
@@ -199,6 +205,7 @@ test('message.created with serverId takes the per-server lock first', async () =
   assert.deepEqual(await projectMessagingEvent(fake.tx, messageCreated(serverId)), {
     changed: 0,
     effects: [],
+    push: [],
   });
   assert.match(fake.statements[0] ?? '', /pg_advisory_xact_lock/);
   assert.equal(fake.statements.length, 3);
@@ -221,6 +228,7 @@ test('message.created that advances the channel yields channel.activity with the
         authorId: event.authorId,
       },
     ],
+    push: [],
   });
 });
 
@@ -607,5 +615,154 @@ test('message.created still goes through the channel projection', async () => {
   assert.equal(
     fake.statements.some((statement) => /direct_/.test(statement)),
     false,
+  );
+});
+
+// --- Push: mismos efectos que mention.received y dm.activity, otro notifier. ---
+
+const recordingPush = () => {
+  const published: PushEffect[][] = [];
+  const notifier: PushNotifier = {
+    publish: (effects) => {
+      published.push([...effects]);
+    },
+    drain: async () => undefined,
+  };
+  return { notifier, published };
+};
+
+test('message.created yields one mention push per inserted mention row', async () => {
+  const [first, second] = [randomUUID(), randomUUID()];
+  const event = messageCreated(serverId, [first, second, randomUUID()]);
+  // La tercera ya estaba (ON CONFLICT DO NOTHING): solo dos filas nuevas.
+  const fake = fakeTx([1], [[channelRow(event)], [{ userId: first }, { userId: second }]]);
+
+  const { push } = await projectMessagingEvent(fake.tx, event);
+
+  assert.deepEqual(
+    push,
+    [first, second].map((userId) => ({
+      type: 'mention',
+      userId,
+      serverId,
+      channelId: event.channelId,
+      messageId: event.messageId,
+    })),
+  );
+});
+
+test('no mention push for the author alone, a deleted channel or a channel without server', async () => {
+  const onlyAuthor = messageCreated(serverId);
+  onlyAuthor.mentions = [onlyAuthor.authorId];
+  assert.deepEqual(
+    (await projectMessagingEvent(fakeTx([0], [[]]).tx, onlyAuthor)).push,
+    [],
+    'only the author mentioned',
+  );
+
+  const event = messageCreated(serverId, [randomUUID()]);
+  const cases: Array<[string, unknown[][]]> = [
+    ['deleted channel', [[channelRow(event, { deletedAt: new Date() })]]],
+    ['deleted server (stored row)', [[], [{ serverId, deletedAt: new Date() }]]],
+    ['channel without server_id', [[], [{ serverId: null, deletedAt: null }]]],
+  ];
+  for (const [name, rows] of cases) {
+    assert.deepEqual((await projectMessagingEvent(fakeTx([0], rows).tx, event)).push, [], name);
+  }
+});
+
+test('dm.created yields a dm push to the recipient only when its row is new', async () => {
+  const event = dm();
+  const delivered = await projectMessagingEvent(fakeTx([1, 1], [[]]).tx, event);
+  assert.deepEqual(delivered.push, [
+    {
+      type: 'dm',
+      userId: event.recipientId,
+      conversationId: event.conversationId,
+      messageId: event.messageId,
+    },
+  ]);
+
+  // La fila del destinatario ya estaba (mismo messageId): ni dm.activity ni push.
+  assert.deepEqual((await projectMessagingEvent(fakeTx([0, 0], [[]]).tx, dm())).push, []);
+});
+
+test('push effects are published after the commit, only for applied events', async () => {
+  const pushEffect: PushEffect = {
+    type: 'dm',
+    userId: randomUUID(),
+    conversationId: randomUUID(),
+    messageId: randomUUID(),
+  };
+  const project = (changed: number) => async () => ({ changed, effects: [], push: [pushEffect] });
+
+  const applied = recordingPush();
+  let committed = false;
+  const db = {
+    $transaction: async <T>(fn: (tx: Tx) => Promise<T>) => {
+      const result = await fn(fakeTx([1]).tx);
+      assert.deepEqual(applied.published, [], 'nothing is sent inside the transaction');
+      committed = true;
+      return result;
+    },
+  } as unknown as TransactionalDb;
+  const process = createEventProcessor(db, project(1), undefined, applied.notifier);
+  assert.equal(await process({ eventId: randomUUID() }), 'applied');
+  assert.ok(committed);
+  assert.deepEqual(applied.published, [[pushEffect]]);
+
+  const skipped = recordingPush();
+  for (const [claimed, expected] of [
+    [0, 'duplicate'],
+    [1, 'ignored'],
+  ] as const) {
+    const outcome = await createEventProcessor(
+      fakeDb(fakeTx([claimed])),
+      project(0),
+      undefined,
+      skipped.notifier,
+    )({ eventId: randomUUID() });
+    assert.equal(outcome, expected);
+  }
+  assert.deepEqual(skipped.published, []);
+});
+
+test('a failing push never changes the outcome nor delays it', async () => {
+  const { entries, logger } = spyLogger();
+  let release: () => void = () => undefined;
+  const blocked = new Promise<void>((resolve) => (release = resolve));
+  const push = createPushNotifier({
+    repository: {
+      listTargets: async () => {
+        await blocked;
+        throw new Error('database unavailable');
+      },
+      deleteTarget: async () => undefined,
+      unreadMentions: async () => 1,
+      unreadDirectMessages: async () => 1,
+    },
+    sender: { send: async () => undefined },
+    logger,
+  });
+  const process = createEventProcessor(
+    fakeDb(fakeTx([1])),
+    async () => ({
+      changed: 1,
+      effects: [],
+      push: [
+        { type: 'dm', userId: randomUUID(), conversationId: randomUUID(), messageId: randomUUID() },
+      ] satisfies PushEffect[],
+    }),
+    undefined,
+    push,
+  );
+
+  // Resuelve aunque el push sigue esperando a la base.
+  assert.equal(await process({ eventId: randomUUID() }), 'applied');
+  release();
+  await push.drain();
+  assert.deepEqual(
+    entries.map(([level, , message]) => [level, message]),
+    [['warn', 'push delivery failed']],
   );
 });

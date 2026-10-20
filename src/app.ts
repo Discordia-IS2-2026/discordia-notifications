@@ -8,6 +8,8 @@ import { sendJson } from './http/json.js';
 import { requestPathname } from './http/problem-details.js';
 import { withHttpHandling } from './http/request-handler.js';
 import { loggerFor } from './logging/logger.js';
+import { PushController } from './push/push.controller.js';
+import type { PushRepository } from './push/push.repository.js';
 import { ReadStatesController } from './read-states/read-states.controller.js';
 import type { ReadStatesRepository } from './read-states/read-states.repository.js';
 import type { RealtimeNotifier } from './realtime/notifier.js';
@@ -19,14 +21,26 @@ export interface AppDependencies {
   readStates: ReadStatesRepository;
   /** Emite read_state.updated después de cada ack; sin él, no emite. */
   realtime?: RealtimeNotifier;
+  /** API de /push. Sin él, esas rutas no existen (404). */
+  push?: {
+    repository: PushRepository;
+    /** null si el push está deshabilitado (sin VAPID): GET /push/vapid-public-key da 404. */
+    vapidPublicKey: string | null;
+  };
 }
 
 /**
  * Servidor HTTP (node:http, igual que discordia-servers). Socket.IO se engancha
  * a este mismo servidor en src/realtime/socket-server.ts y atiende su propio path.
  */
-export const createApp = ({ readiness, readStates, realtime }: AppDependencies): http.Server => {
+export const createApp = ({
+  readiness,
+  readStates,
+  realtime,
+  push,
+}: AppDependencies): http.Server => {
   const readStatesController = new ReadStatesController(readStates, realtime);
+  const pushController = push ? new PushController(push.repository, push.vapidPublicKey) : null;
 
   return http.createServer(
     withHttpHandling(async (req, res) => {
@@ -54,6 +68,21 @@ export const createApp = ({ readiness, readStates, realtime }: AppDependencies):
       const ackRoute = /^\/read-states\/([^/]+)\/ack\/?$/.exec(pathname);
       if (ackRoute) {
         await readStatesController.ack(req, res, ackRoute[1]);
+        return;
+      }
+
+      if (pushController && /^\/push\/vapid-public-key\/?$/.test(pathname)) {
+        await pushController.vapidKey(req, res);
+        return;
+      }
+
+      if (pushController && /^\/push\/subscriptions\/?$/.test(pathname)) {
+        await pushController.subscriptions(req, res);
+        return;
+      }
+
+      if (pushController && /^\/push\/preferences\/?$/.test(pathname)) {
+        await pushController.preferences(req, res);
         return;
       }
 

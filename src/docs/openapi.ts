@@ -35,10 +35,10 @@ export const openapi = {
     title: 'Discordia Notifications API',
     version: '0.1.0',
     description:
-      'Estado de lectura ("no leídos") por usuario. La identidad llega en el header x-user-id, que inyecta discordia-gateway a partir del JWT; este servicio no valida el token.',
+      'Estado de lectura ("no leídos") por usuario y suscripciones de notificaciones push. La identidad llega en el header x-user-id, que inyecta discordia-gateway a partir del JWT; este servicio no valida el token.',
   },
   servers: [{ url: '/', description: 'Servidor actual' }],
-  tags: [{ name: 'Read states' }, { name: 'Salud' }],
+  tags: [{ name: 'Read states' }, { name: 'Push' }, { name: 'Salud' }],
   paths: {
     '/read-states': {
       get: {
@@ -137,6 +137,141 @@ export const openapi = {
           '204': { description: 'Todo marcado como leído' },
           '401': errorResponse('x-user-id ausente o inválido'),
           '405': methodNotAllowed('POST'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/push/vapid-public-key': {
+      get: {
+        tags: ['Push'],
+        operationId: 'getVapidPublicKey',
+        summary: 'Obtener la clave pública VAPID para suscribirse a Web Push',
+        description:
+          'La clave para `pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })` del Service Worker. 404 si el push está deshabilitado en este entorno (faltan las VAPID_*).',
+        security: [{ UserId: [] }],
+        responses: {
+          '200': {
+            description: 'Clave pública (base64url)',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/VapidPublicKey' } },
+            },
+          },
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '404': errorResponse('Push deshabilitado'),
+          '405': methodNotAllowed('GET'),
+        },
+      },
+    },
+    '/push/subscriptions': {
+      post: {
+        tags: ['Push'],
+        operationId: 'savePushSubscription',
+        summary: 'Registrar la suscripción push de este navegador',
+        description:
+          'Upsert por endpoint, con el cuerpo de `PushSubscription.toJSON()` (expirationTime se ignora). Si el endpoint ya estaba registrado por otro usuario (otra sesión en el mismo navegador), pasa al usuario actual con las claves nuevas. El endpoint tiene que ser una URL https con nombre de host (no IPs ni localhost). Guarda el User-Agent del request. Las suscripciones que el push service da por vencidas (404/410) se borran solas.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushSubscription' },
+              example: {
+                endpoint: 'https://fcm.googleapis.com/fcm/send/abc:def',
+                expirationTime: null,
+                keys: {
+                  p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQ',
+                  auth: 'tBHItJI5svbpez7KI4CCXg',
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Suscripción guardada (nueva o actualizada)' },
+          '400': errorResponse(
+            'JSON inválido, campos de más, endpoint no https o claves inválidas',
+          ),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('POST, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+      delete: {
+        tags: ['Push'],
+        operationId: 'deletePushSubscription',
+        summary: 'Dar de baja la suscripción push de este navegador',
+        description:
+          'Borra la suscripción solo si es del usuario. Idempotente: 204 también si no existía o era de otro usuario.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushUnsubscription' },
+              example: { endpoint: 'https://fcm.googleapis.com/fcm/send/abc:def' },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Suscripción borrada (o no había nada que borrar)' },
+          '400': errorResponse('JSON inválido o cuerpo distinto de { endpoint }'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('POST, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/push/preferences': {
+      get: {
+        tags: ['Push'],
+        operationId: 'getPushPreferences',
+        summary: 'Ver si el usuario recibe notificaciones push',
+        description: 'true por defecto. No afecta los no leídos ni los eventos de Socket.IO.',
+        security: [{ UserId: [] }],
+        responses: {
+          '200': {
+            description: 'Preferencia actual',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/PushPreferences' } },
+            },
+          },
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('GET, PUT'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+      put: {
+        tags: ['Push'],
+        operationId: 'setPushPreferences',
+        summary: 'Activar o desactivar las notificaciones push',
+        description:
+          'Con enabled = false no se manda ningún push a ningún dispositivo del usuario (las suscripciones se conservan); los indicadores dentro de la app siguen igual. Responde con el valor guardado.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushPreferences' },
+              example: { enabled: false },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Preferencia guardada',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/PushPreferences' } },
+            },
+          },
+          '400': errorResponse('JSON inválido o cuerpo distinto de { enabled: boolean }'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('GET, PUT'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
           '500': errorResponse('Error interno'),
         },
       },
@@ -266,6 +401,49 @@ export const openapi = {
             description: 'Último mensaje visto en el canal: UUID versión 1 (timeuuid).',
           },
         },
+      },
+      VapidPublicKey: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['publicKey'],
+        properties: {
+          publicKey: { type: 'string', description: 'Clave pública VAPID (base64url)' },
+        },
+      },
+      PushSubscription: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['endpoint', 'keys'],
+        properties: {
+          endpoint: {
+            type: 'string',
+            format: 'uri',
+            maxLength: 2048,
+            description: 'URL https del push service (FCM, Mozilla, Apple, WNS…)',
+          },
+          expirationTime: { type: 'number', nullable: true, description: 'Se ignora' },
+          keys: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['p256dh', 'auth'],
+            properties: {
+              p256dh: { type: 'string', pattern: '^[A-Za-z0-9_-]+={0,2}$', maxLength: 256 },
+              auth: { type: 'string', pattern: '^[A-Za-z0-9_-]+={0,2}$', maxLength: 256 },
+            },
+          },
+        },
+      },
+      PushUnsubscription: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['endpoint'],
+        properties: { endpoint: { type: 'string', maxLength: 2048 } },
+      },
+      PushPreferences: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['enabled'],
+        properties: { enabled: { type: 'boolean' } },
       },
       Readiness: {
         type: 'object',

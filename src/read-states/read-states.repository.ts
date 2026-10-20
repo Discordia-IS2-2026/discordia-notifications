@@ -71,9 +71,10 @@ const requireRow = <T>(row: T | undefined): T => {
  *
  * Una mención sin leer implica canal sin leer (su mensaje es <= last_message_at),
  * así que contarlas solo en estas filas no pierde ninguna. El conteo usa el
- * índice (user_id, channel_id, created_at) de mentions.
+ * índice (user_id, channel_id, created_at) de mentions. También la usa el push
+ * (mentionCount actual del canal).
  */
-const unreadChannels = (userId: string, channelId?: string): Prisma.Sql => Prisma.sql`
+export const unreadChannels = (userId: string, channelId?: string): Prisma.Sql => Prisma.sql`
   SELECT
     c.server_id::text AS "serverId",
     c.channel_id::text AS "channelId",
