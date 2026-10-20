@@ -125,6 +125,46 @@ export const openapi = {
         },
       },
     },
+    '/read-states/history': {
+      get: {
+        tags: ['Read states'],
+        operationId: 'listNotificationHistory',
+        summary: 'Centro de notificaciones: menciones y DMs recibidos en los últimos días',
+        description:
+          'Menciones al usuario y DMs que recibió en los últimos NOTIFICATION_HISTORY_DAYS días (30 por defecto), del más nuevo al más viejo (createdAt, luego type y messageId, siempre descendentes: un empate se resuelve igual en cada página). Solo menciones de canales vivos de servidores con membresía activa y DMs de conversaciones de las que es participante. `read` usa el mismo punto de lectura que los no leídos (ack del canal o de la conversación, ack-all y fecha de ingreso al servidor). Nunca trae contenido de mensajes. Paginado por cursor: `nextCursor` es null en la última página.',
+        security: [{ UserId: [] }],
+        parameters: [
+          {
+            name: 'limit',
+            in: 'query',
+            required: false,
+            schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
+          },
+          {
+            name: 'cursor',
+            in: 'query',
+            required: false,
+            description: '`nextCursor` de la página anterior (opaco).',
+            schema: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' },
+          },
+        ],
+        responses: {
+          '200': {
+            description:
+              'Una página del historial ({ "items": [], "nextCursor": null } si no hay nada)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/NotificationHistory' },
+              },
+            },
+          },
+          '400': errorResponse('limit fuera de 1..50 o cursor inválido'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('GET'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
     '/read-states/ack-all': {
       post: {
         tags: ['Read states'],
@@ -353,6 +393,66 @@ export const openapi = {
             minimum: 1,
             description: 'DMs recibidos posteriores al punto de lectura',
           },
+        },
+      },
+      NotificationHistory: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['items', 'nextCursor'],
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              oneOf: [
+                { $ref: '#/components/schemas/MentionHistoryItem' },
+                { $ref: '#/components/schemas/DirectHistoryItem' },
+              ],
+              discriminator: { propertyName: 'type' },
+            },
+          },
+          nextCursor: {
+            type: 'string',
+            nullable: true,
+            description: 'Para pedir la página siguiente; null si no hay más.',
+          },
+        },
+      },
+      MentionHistoryItem: {
+        type: 'object',
+        additionalProperties: false,
+        required: [
+          'id',
+          'type',
+          'createdAt',
+          'read',
+          'serverId',
+          'channelId',
+          'messageId',
+          'authorId',
+        ],
+        properties: {
+          id: { type: 'string', example: 'mention:581d3c50-bccb-11f1-8de9-0242ac120002' },
+          type: { type: 'string', enum: ['mention'] },
+          createdAt: { type: 'string', format: 'date-time' },
+          read: { type: 'boolean' },
+          serverId: { type: 'string', format: 'uuid' },
+          channelId: { type: 'string', format: 'uuid' },
+          messageId: { type: 'string', format: 'uuid', description: 'timeuuid del mensaje' },
+          authorId: { type: 'string', format: 'uuid' },
+        },
+      },
+      DirectHistoryItem: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'type', 'createdAt', 'read', 'conversationId', 'messageId', 'senderId'],
+        properties: {
+          id: { type: 'string', example: 'dm:581d3c50-bccb-11f1-8de9-0242ac120002' },
+          type: { type: 'string', enum: ['dm'] },
+          createdAt: { type: 'string', format: 'date-time' },
+          read: { type: 'boolean' },
+          conversationId: { type: 'string', format: 'uuid' },
+          messageId: { type: 'string', format: 'uuid', description: 'timeuuid del mensaje' },
+          senderId: { type: 'string', format: 'uuid' },
         },
       },
       UnreadServer: {

@@ -11,6 +11,7 @@ import { loggerFor } from './logging/logger.js';
 import { PushController } from './push/push.controller.js';
 import type { PushRepository } from './push/push.repository.js';
 import { ReadStatesController } from './read-states/read-states.controller.js';
+import type { HistoryOptions } from './read-states/read-states.controller.js';
 import type { ReadStatesRepository } from './read-states/read-states.repository.js';
 import type { RealtimeNotifier } from './realtime/notifier.js';
 
@@ -21,6 +22,8 @@ export interface AppDependencies {
   readStates: ReadStatesRepository;
   /** Emite read_state.updated después de cada ack; sin él, no emite. */
   realtime?: RealtimeNotifier;
+  /** Ventana del centro de notificaciones (default: 30 días). */
+  history?: HistoryOptions;
   /** API de /push. Sin él, esas rutas no existen (404). */
   push?: {
     repository: PushRepository;
@@ -37,9 +40,10 @@ export const createApp = ({
   readiness,
   readStates,
   realtime,
+  history,
   push,
 }: AppDependencies): http.Server => {
-  const readStatesController = new ReadStatesController(readStates, realtime);
+  const readStatesController = new ReadStatesController(readStates, realtime, history);
   const pushController = push ? new PushController(push.repository, push.vapidPublicKey) : null;
 
   return http.createServer(
@@ -51,6 +55,11 @@ export const createApp = ({
 
       if (/^\/read-states\/?$/.test(pathname)) {
         await readStatesController.list(req, res);
+        return;
+      }
+
+      if (/^\/read-states\/history\/?$/.test(pathname)) {
+        await readStatesController.history(req, res);
         return;
       }
 

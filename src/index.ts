@@ -93,6 +93,7 @@ const main = async (): Promise<void> => {
     readiness,
     readStates: createReadStatesRepository(prisma),
     realtime,
+    history: { days: config.history.days },
     push: { repository: pushRepository, vapidPublicKey: vapid?.publicKey ?? null },
   });
   io.attach(server);

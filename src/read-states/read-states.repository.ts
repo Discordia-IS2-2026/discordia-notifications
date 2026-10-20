@@ -1,6 +1,7 @@
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
-import { unreadDirects } from './unread-directs.js';
+import type { HistoryCursor, HistoryItemType } from './history-query.dto.js';
+import { directReadPoints, unreadDirects } from './unread-directs.js';
 import type { UnreadDirectRow } from './unread-directs.js';
 
 export type { UnreadDirectRow } from './unread-directs.js';
@@ -30,6 +31,30 @@ export interface DirectAckResult {
   unreadCount: number;
 }
 
+/** Una mención o un DM recibido, para el centro de notificaciones. Nunca contenido. */
+export interface HistoryRow {
+  type: HistoryItemType;
+  createdAt: Date;
+  /** created_at con microsegundos, para el cursor (Date solo tiene milisegundos). */
+  cursorAt: string;
+  messageId: string;
+  /** Leído según el punto de lectura del canal o de la conversación. */
+  read: boolean;
+  serverId: string | null;
+  channelId: string | null;
+  authorId: string | null;
+  conversationId: string | null;
+  senderId: string | null;
+}
+
+export interface HistoryPage {
+  /** Desde cuándo (ventana de días). */
+  since: Date;
+  limit: number;
+  /** Solo ítems posteriores a este en el orden (después de la página anterior). */
+  after: HistoryCursor | null;
+}
+
 export interface ReadStatesRepository {
   /** Canales sin leer del usuario, ordenados por servidor y actividad (más reciente primero). */
   listUnread(userId: string): Promise<UnreadChannelRow[]>;
@@ -52,6 +77,13 @@ export interface ReadStatesRepository {
    * conversación no existe).
    */
   ackDirect(userId: string, conversationId: string, readAt: Date): Promise<DirectAckResult | null>;
+  /**
+   * Menciones y DMs recibidos desde `since`, de lo más nuevo a lo más viejo
+   * (createdAt, type, messageId descendentes), como mucho `limit`. Solo canales
+   * vivos de servidores con membresía activa y conversaciones de las que es
+   * participante.
+   */
+  listHistory(userId: string, page: HistoryPage): Promise<HistoryRow[]>;
 }
 
 const requireRow = <T>(row: T | undefined): T => {
@@ -60,14 +92,45 @@ const requireRow = <T>(row: T | undefined): T => {
 };
 
 /**
- * Canales sin leer del usuario (opcionalmente uno solo), con su mentionCount.
- * Es la única definición de "sin leer" del servicio:
- * - punto de lectura (`p.read_point`) = GREATEST(last_read_at, read_all_at,
+ * Canales vivos del usuario con su punto de lectura: la base de "sin leer"
+ * (unreadChannels) y del historial de menciones (`read`).
+ * - punto de lectura (`read_point`) = GREATEST(last_read_at, read_all_at,
  *   joined_at), con cada NULL como -infinity (nunca leyó / nunca marcó todo);
- * - el canal está sin leer si last_message_at > read_point, y una mención si
- *   su created_at > read_point;
- * - solo membresías abiertas de servidores no borrados, y canales vivos con
- *   server_id y actividad conocidos (el JOIN por server_id descarta los NULL).
+ * - solo membresías abiertas de servidores no borrados y canales no borrados con
+ *   server_id conocido (el JOIN por server_id descarta los NULL): la misma
+ *   condición que isLiveChannel, más la membresía.
+ *
+ * Algo del canal (su último mensaje, una mención) está sin leer si es posterior
+ * a read_point, y leído si no. Columnas: user_id, server_id, channel_id,
+ * last_message_id, last_message_at y read_point.
+ */
+export const channelReadPoints = (userId: string): Prisma.Sql => Prisma.sql`
+  SELECT
+    m.user_id,
+    c.server_id,
+    c.channel_id,
+    c.last_message_id,
+    c.last_message_at,
+    GREATEST(
+      COALESCE(r.last_read_at, '-infinity'::timestamptz),
+      COALESCE(s.read_all_at, '-infinity'::timestamptz),
+      COALESCE(m.joined_at, '-infinity'::timestamptz)
+    ) AS read_point
+  FROM server_memberships m
+  JOIN channels c ON c.server_id = m.server_id
+  LEFT JOIN read_states r ON r.user_id = m.user_id AND r.channel_id = c.channel_id
+  LEFT JOIN user_settings s ON s.user_id = m.user_id
+  WHERE m.user_id = ${userId}::uuid
+    AND m.left_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM deleted_servers d WHERE d.server_id = m.server_id)
+    AND c.deleted_at IS NULL
+`;
+
+/**
+ * Canales sin leer del usuario (opcionalmente uno solo), con su mentionCount.
+ * Es la única definición de "sin leer" del servicio, sobre channelReadPoints:
+ * el canal está sin leer si last_message_at > read_point (con actividad
+ * conocida), y una mención si su created_at > read_point.
  *
  * Una mención sin leer implica canal sin leer (su mensaje es <= last_message_at),
  * así que contarlas solo en estas filas no pierde ninguna. El conteo usa el
@@ -76,35 +139,21 @@ const requireRow = <T>(row: T | undefined): T => {
  */
 export const unreadChannels = (userId: string, channelId?: string): Prisma.Sql => Prisma.sql`
   SELECT
-    c.server_id::text AS "serverId",
-    c.channel_id::text AS "channelId",
-    c.last_message_id::text AS "lastMessageId",
-    c.last_message_at AS "lastMessageAt",
+    cp.server_id::text AS "serverId",
+    cp.channel_id::text AS "channelId",
+    cp.last_message_id::text AS "lastMessageId",
+    cp.last_message_at AS "lastMessageAt",
     (
       SELECT count(*)::int FROM mentions mn
-      WHERE mn.user_id = m.user_id
-        AND mn.channel_id = c.channel_id
-        AND mn.created_at > p.read_point
+      WHERE mn.user_id = cp.user_id
+        AND mn.channel_id = cp.channel_id
+        AND mn.created_at > cp.read_point
     ) AS "mentionCount"
-  FROM server_memberships m
-  JOIN channels c ON c.server_id = m.server_id
-  LEFT JOIN read_states r ON r.user_id = m.user_id AND r.channel_id = c.channel_id
-  LEFT JOIN user_settings s ON s.user_id = m.user_id
-  CROSS JOIN LATERAL (
-    SELECT GREATEST(
-      COALESCE(r.last_read_at, '-infinity'::timestamptz),
-      COALESCE(s.read_all_at, '-infinity'::timestamptz),
-      COALESCE(m.joined_at, '-infinity'::timestamptz)
-    ) AS read_point
-  ) p
-  WHERE m.user_id = ${userId}::uuid
-    AND m.left_at IS NULL
-    AND NOT EXISTS (SELECT 1 FROM deleted_servers d WHERE d.server_id = m.server_id)
-    AND c.deleted_at IS NULL
-    AND c.last_message_id IS NOT NULL
-    AND c.last_message_at IS NOT NULL
-    AND c.last_message_at > p.read_point
-    ${channelId === undefined ? Prisma.empty : Prisma.sql`AND c.channel_id = ${channelId}::uuid`}
+  FROM (${channelReadPoints(userId)}) cp
+  WHERE cp.last_message_id IS NOT NULL
+    AND cp.last_message_at IS NOT NULL
+    AND cp.last_message_at > cp.read_point
+    ${channelId === undefined ? Prisma.empty : Prisma.sql`AND cp.channel_id = ${channelId}::uuid`}
 `;
 
 /**
@@ -112,12 +161,38 @@ export const unreadChannels = (userId: string, channelId?: string): Prisma.Sql =
  * GREATEST con -infinity ni el upsert con GREATEST/LEAST. Parámetros con cast
  * explícito porque el driver los envía como texto.
  */
+/**
+ * Condición de keyset para una rama del historial (todas sus filas son del mismo
+ * `type`). El orden es (created_at, type, message_id) descendente, así que
+ * "después del cursor" es la tupla menor; con type fijo se reduce a:
+ * - type < cursor.type: created_at <= cursor.at;
+ * - type = cursor.type: (created_at, message_id) < (cursor.at, cursor.messageId);
+ * - type > cursor.type: created_at < cursor.at.
+ * Escrito por rama para que cada una recorra su índice (…, created_at DESC,
+ * message_id DESC) desde el cursor.
+ */
+const afterCursor = (
+  type: HistoryItemType,
+  createdAt: Prisma.Sql,
+  messageId: Prisma.Sql,
+  after: HistoryCursor | null,
+): Prisma.Sql => {
+  if (!after) return Prisma.empty;
+  const at = Prisma.sql`${after.at}::timestamptz`;
+  if (type < after.type) return Prisma.sql`AND ${createdAt} <= ${at}`;
+  if (type > after.type) return Prisma.sql`AND ${createdAt} < ${at}`;
+  return Prisma.sql`AND (${createdAt}, ${messageId}) < (${at}, ${after.messageId}::uuid)`;
+};
+
+const mn = { createdAt: Prisma.raw('mn.created_at'), messageId: Prisma.raw('mn.message_id') };
+const dm = { createdAt: Prisma.raw('i.created_at'), messageId: Prisma.raw('i.message_id') };
+
 export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesRepository => ({
   /** Ordenados por servidor y por actividad, del más reciente al más viejo. */
   listUnread: (userId) =>
     db.$queryRaw<UnreadChannelRow[]>`
       ${unreadChannels(userId)}
-      ORDER BY c.server_id, c.last_message_at DESC, c.channel_id
+      ORDER BY "serverId", "lastMessageAt" DESC, "channelId"
     `,
 
   ack: async (userId, channelId, readAt) => {
@@ -152,7 +227,7 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
   listUnreadDirects: (userId) =>
     db.$queryRaw<UnreadDirectRow[]>`
       ${unreadDirects(userId)}
-      ORDER BY dc.last_message_at DESC, dc.conversation_id
+      ORDER BY "lastMessageAt" DESC, "conversationId"
     `,
 
   ackDirect: async (userId, conversationId, readAt) => {
@@ -177,6 +252,57 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
     `;
     return { lastReadAt: row.lastReadAt, unreadCount: remaining?.unreadCount ?? 0 };
   },
+
+  /**
+   * Las dos fuentes, cada una con su índice y su propio LIMIT, y después el
+   * merge. `read` usa el mismo punto de lectura que los no leídos
+   * (channelReadPoints / directReadPoints): leído si created_at <= read_point.
+   */
+  listHistory: (userId, { since, limit, after }) =>
+    db.$queryRaw<HistoryRow[]>`
+      SELECT
+        h.type,
+        h.created_at AS "createdAt",
+        to_char(h.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt",
+        h.message_id::text AS "messageId",
+        h.read,
+        h.server_id::text AS "serverId",
+        h.channel_id::text AS "channelId",
+        h.author_id::text AS "authorId",
+        h.conversation_id::text AS "conversationId",
+        h.sender_id::text AS "senderId"
+      FROM (
+        (
+          SELECT
+            'mention'::text AS type, mn.created_at, mn.message_id, mn.created_at <= cp.read_point AS read,
+            cp.server_id, cp.channel_id, mn.author_id,
+            NULL::uuid AS conversation_id, NULL::uuid AS sender_id
+          FROM mentions mn
+          JOIN (${channelReadPoints(userId)}) cp ON cp.channel_id = mn.channel_id
+          WHERE mn.user_id = ${userId}::uuid
+            AND mn.created_at >= ${since}::timestamptz
+            ${afterCursor('mention', mn.createdAt, mn.messageId, after)}
+          ORDER BY mn.created_at DESC, mn.message_id DESC
+          LIMIT ${limit}
+        )
+        UNION ALL
+        (
+          SELECT
+            'dm'::text, i.created_at, i.message_id, i.created_at <= dp.read_point,
+            NULL::uuid, NULL::uuid, NULL::uuid,
+            i.conversation_id, i.sender_id
+          FROM direct_inbox i
+          JOIN (${directReadPoints(userId)}) dp ON dp.conversation_id = i.conversation_id
+          WHERE i.recipient_id = ${userId}::uuid
+            AND i.created_at >= ${since}::timestamptz
+            ${afterCursor('dm', dm.createdAt, dm.messageId, after)}
+          ORDER BY i.created_at DESC, i.message_id DESC
+          LIMIT ${limit}
+        )
+      ) h
+      ORDER BY h.created_at DESC, h.type DESC, h.message_id DESC
+      LIMIT ${limit}
+    `,
 });
 
 export interface UnreadServer {
@@ -221,3 +347,50 @@ export const toUnreadDirects = (rows: readonly UnreadDirectRow[]): UnreadDirect[
     lastMessageAt: row.lastMessageAt.toISOString(),
     unreadCount: row.unreadCount,
   }));
+
+export type HistoryItem =
+  | {
+      id: string;
+      type: 'mention';
+      createdAt: string;
+      read: boolean;
+      serverId: string;
+      channelId: string;
+      messageId: string;
+      authorId: string;
+    }
+  | {
+      id: string;
+      type: 'dm';
+      createdAt: string;
+      read: boolean;
+      conversationId: string;
+      messageId: string;
+      senderId: string;
+    };
+
+/**
+ * Fila de listHistory en la forma de GET /read-states/history. `id` es estable y
+ * único entre tipos: un usuario recibe a lo sumo una mención y un DM por mensaje.
+ */
+export const toHistoryItem = (row: HistoryRow): HistoryItem => {
+  const common = { createdAt: row.createdAt.toISOString(), read: row.read };
+  return row.type === 'mention'
+    ? {
+        id: `mention:${row.messageId}`,
+        type: 'mention',
+        ...common,
+        serverId: row.serverId ?? '',
+        channelId: row.channelId ?? '',
+        messageId: row.messageId,
+        authorId: row.authorId ?? '',
+      }
+    : {
+        id: `dm:${row.messageId}`,
+        type: 'dm',
+        ...common,
+        conversationId: row.conversationId ?? '',
+        messageId: row.messageId,
+        senderId: row.senderId ?? '',
+      };
+};

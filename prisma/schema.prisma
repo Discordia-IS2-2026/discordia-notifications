@@ -87,7 +87,8 @@ model UserSetting {
 /// Solo se insertan en canales vivos con server_id conocido (las mismas
 /// condiciones que channel.activity); server_id sigue nullable en el esquema.
 /// Índice (user_id, channel_id, created_at): mentionCount por canal en GET
-/// /read-states y en el ack.
+/// /read-states y en el ack. Índice (user_id, created_at DESC, message_id DESC):
+/// historial del centro de notificaciones (GET /read-states/history).
 model Mention {
   userId    String   @map("user_id") @db.Uuid
   messageId String   @map("message_id") @db.Uuid
@@ -98,6 +99,7 @@ model Mention {
 
   @@id([userId, messageId])
   @@index([userId, channelId, createdAt])
+  @@index([userId, createdAt(sort: Desc), messageId(sort: Desc)])
   @@map("mentions")
 }
 
@@ -129,6 +131,8 @@ model DirectReadState {
 /// Sin estado de lectura propio: está sin leer si created_at >
 /// GREATEST(direct_read_states.last_read_at, user_settings.read_all_at).
 /// Índice (recipient_id, conversation_id, created_at): unreadCount por conversación.
+/// Índice (recipient_id, created_at DESC, message_id DESC): historial del centro de
+/// notificaciones.
 model DirectInboxMessage {
   recipientId    String   @map("recipient_id") @db.Uuid
   messageId      String   @map("message_id") @db.Uuid
@@ -138,6 +142,7 @@ model DirectInboxMessage {
 
   @@id([recipientId, messageId])
   @@index([recipientId, conversationId, createdAt])
+  @@index([recipientId, createdAt(sort: Desc), messageId(sort: Desc)])
   @@map("direct_inbox")
 }
 
