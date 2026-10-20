@@ -51,6 +51,7 @@ const fakeRepository = (
       calls.push(['ackAll', userId]);
       return storedReadAllAt;
     },
+    listHistory: async () => [],
   };
   return { repository, calls };
 };
@@ -381,6 +382,7 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
     '/read-states',
     '/read-states/ack-all',
     '/read-states/directs/{conversationId}/ack',
+    '/read-states/history',
     '/read-states/{channelId}/ack',
     '/readyz',
   ]);
@@ -394,6 +396,7 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
     ['/read-states', 'get'],
     ['/read-states/{channelId}/ack', 'post'],
     ['/read-states/ack-all', 'post'],
+    ['/read-states/history', 'get'],
     ['/push/vapid-public-key', 'get'],
     ['/push/subscriptions', 'post'],
     ['/push/subscriptions', 'delete'],

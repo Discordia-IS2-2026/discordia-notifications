@@ -20,6 +20,11 @@ export interface AppConfig {
   /** Mismo secreto compartido con discordia-gateway, discordia-users y discordia-messaging. */
   jwtSecret: string;
   push: PushConfig;
+  /** Centro de notificaciones (GET /read-states/history). */
+  history: {
+    /** Ventana del historial: solo menciones y DMs de los últimos N días. */
+    days: number;
+  };
 }
 
 /** Claves VAPID de Web Push (`npx web-push generate-vapid-keys`). */
@@ -52,6 +57,14 @@ const intFromEnv = (env: Env, name: string, fallback: number): number => {
     throw new Error(`Invalid value for ${name}: expected an integer, got "${raw}"`);
   }
 
+  return value;
+};
+
+const positiveIntFromEnv = (env: Env, name: string, fallback: number): number => {
+  const value = intFromEnv(env, name, fallback);
+  if (value < 1) {
+    throw new Error(`Invalid value for ${name}: expected a positive integer, got "${env[name]}"`);
+  }
   return value;
 };
 
@@ -109,6 +122,9 @@ export const loadConfig = (env: Env): AppConfig => ({
   },
   jwtSecret: requiredEnv(env, 'JWT_SECRET'),
   push: loadPushConfig(env),
+  history: {
+    days: positiveIntFromEnv(env, 'NOTIFICATION_HISTORY_DAYS', 30),
+  },
 });
 
 export const config: AppConfig = loadConfig(process.env);

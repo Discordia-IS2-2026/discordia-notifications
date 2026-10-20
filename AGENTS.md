@@ -13,8 +13,8 @@ src/
   http/                    errores HttpError, Problem Details, sendJson/readJson, withHttpHandling,
                            identity.ts (x-user-id, igual que discordia-servers)
   docs/                    openapi.ts (contrato) y routes.ts (/openapi.json y Swagger UI en /docs)
-  read-states/             API REST: controller, dto del ack, repository (SQL), timeuuid.ts y
-                           unread-directs.ts (definición única de "DM sin leer")
+  read-states/             API REST: controller, dtos (ack e historial), repository (SQL),
+                           timeuuid.ts y unread-directs.ts (definición única de "DM sin leer")
   push/                    Web Push: controller + dto (/push), repository (SQL), payload.ts
                            (textos y rutas), notifier.ts (PushNotifier) y web-push-sender.ts
   health/                  liveness.ts y readiness.ts (no comparten código), dependency-checks.ts
@@ -61,6 +61,16 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
     (`src/read-states/read-states.repository.ts`): punto de lectura
     `GREATEST(last_read_at, read_all_at, joined_at)` y los filtros de membresía activa y
     canales/servidores vivos. Cualquier conteo nuevo por canal se cuelga de ahí.
+- Puntos de lectura: `channelReadPoints` (canales vivos de membresías activas, con
+  `GREATEST(last_read_at, read_all_at, joined_at)`) y `directReadPoints` (conversaciones
+  propias, con `GREATEST(last_read_at, read_all_at)`). Sobre ellos se arman
+  `unreadChannels`, `unreadDirects` y el historial: algo está sin leer si su `created_at`
+  es posterior al punto de lectura. No repetir esas condiciones en otra consulta.
+- Centro de notificaciones (`GET /read-states/history`, ADR 0004): sale de `mentions` y
+  `direct_inbox`, sin tabla propia. Orden `(created_at, type, message_id)` descendente y
+  cursor keyset con microsegundos (`history-query.dto.ts`); cada rama usa su índice
+  `(…, created_at DESC, message_id DESC)`. Ventana `NOTIFICATION_HISTORY_DAYS`. Nunca
+  contenido.
 - Menciones: no tienen estado de lectura propio. Una mención está leída cuando el punto
   de lectura del canal alcanza su `created_at` (`mentionCount` en `GET /read-states` y
   en `read_state.updated`). Solo se insertan en canales vivos (`isLiveChannel`, la misma

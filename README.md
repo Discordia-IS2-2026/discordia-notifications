@@ -92,12 +92,25 @@ Contrato completo en `GET /openapi.json` y Swagger UI en `http://localhost:4040/
   `/readyz`, `/openapi.json` y `/docs` no lo requieren.
 - **Errores:** Problem Details (`application/problem+json`).
 
-| Endpoint                                        | Qué hace                                                                                                                                                                 |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /read-states`                              | Canales sin leer del usuario, agrupados por servidor: `{ "servers": [{ "serverId", "channels": [{ "channelId", "lastMessageId", "lastMessageAt", "mentionCount" }] }] }` |
-| `POST /read-states/:channelId/ack`              | Body `{ "lastMessageId": "<timeuuid>" }`. Mueve el señalador del canal hasta el timestamp del timeuuid (recortado a `now()`). Nunca retrocede. 204                       |
-| `POST /read-states/directs/:conversationId/ack` | Igual que el ack de canal, para una conversación de DM. Solo participantes: si no, 404. 204                                                                              |
-| `POST /read-states/ack-all`                     | Marca todo como leído hasta `now()`, canales y DMs. 204                                                                                                                  |
+| Endpoint                                        | Qué hace                                                                                                                                                                                                              |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /read-states`                              | Canales sin leer del usuario, agrupados por servidor: `{ "servers": [{ "serverId", "channels": [{ "channelId", "lastMessageId", "lastMessageAt", "mentionCount" }] }] }`                                              |
+| `POST /read-states/:channelId/ack`              | Body `{ "lastMessageId": "<timeuuid>" }`. Mueve el señalador del canal hasta el timestamp del timeuuid (recortado a `now()`). Nunca retrocede. 204                                                                    |
+| `POST /read-states/directs/:conversationId/ack` | Igual que el ack de canal, para una conversación de DM. Solo participantes: si no, 404. 204                                                                                                                           |
+| `POST /read-states/ack-all`                     | Marca todo como leído hasta `now()`, canales y DMs. 204                                                                                                                                                               |
+| `GET /read-states/history`                      | Centro de notificaciones: menciones y DMs recibidos en los últimos `NOTIFICATION_HISTORY_DAYS` días, del más nuevo al más viejo, con `read`. Query `limit` (1-50, default 20) y `cursor`. `{ "items", "nextCursor" }` |
+
+`GET /read-states/history` lista menciones (`{ id: "mention:<messageId>", type, createdAt,
+read, serverId, channelId, messageId, authorId }`) y DMs recibidos (`{ id: "dm:<messageId>",
+type, createdAt, read, conversationId, messageId, senderId }`), sin contenido. Sale de las
+tablas `mentions` y `direct_inbox` (no hay tabla propia) y `read` usa el mismo punto de
+lectura que los no leídos. Solo canales vivos de servidores con membresía activa y
+conversaciones propias. Para la página siguiente se manda `nextCursor` como `cursor`; es
+`null` en la última. Decisiones en [ADR 0004](docs/adr/ADR-0004-notification-history.md).
+
+```bash
+curl -s "http://localhost:4040/read-states/history?limit=20" -H "x-user-id: $USER_ID"
+```
 
 `GET /read-states` también trae `"directs": [{ "conversationId", "lastMessageAt",
 "unreadCount" }]`: las conversaciones de DM con mensajes recibidos sin leer, de la más
@@ -262,20 +275,21 @@ retrocede.
 
 ## Variables de entorno
 
-| Variable                      | Requerida | Default               | Descripción                                           |
-| ----------------------------- | --------- | --------------------- | ----------------------------------------------------- |
-| `DATABASE_URL`                | sí        |                       | PostgreSQL, base `discordia_notifications`            |
-| `RABBITMQ_URL`                | sí        |                       | Broker compartido                                     |
-| `REDIS_URL`                   | sí        |                       | Revocación de tokens + adapter de Socket.IO           |
-| `JWT_SECRET`                  | sí        |                       | Mismo secreto que gateway, users y messaging          |
-| `PORT`                        | no        | `4040`                | HTTP + Socket.IO                                      |
-| `LOG_LEVEL`                   | no        | `info`                | `trace`, `debug`, `info`, `warn`, `error` o `fatal`   |
-| `NODE_ENV`                    | no        | `development`         |                                                       |
-| `RABBITMQ_MESSAGING_EXCHANGE` | no        | `discordia.messaging` | Exchange de eventos de messaging                      |
-| `RABBITMQ_SERVERS_EXCHANGE`   | no        | `discordia.servers`   | Exchange de eventos de servers                        |
-| `VAPID_PUBLIC_KEY`            | no        |                       | Clave pública VAPID. Sin las tres, push deshabilitado |
-| `VAPID_PRIVATE_KEY`           | no        |                       | Clave privada VAPID (secreto)                         |
-| `VAPID_SUBJECT`               | no        |                       | Contacto del servicio: `mailto:...` (o `https:`)      |
+| Variable                      | Requerida | Default               | Descripción                                                 |
+| ----------------------------- | --------- | --------------------- | ----------------------------------------------------------- |
+| `DATABASE_URL`                | sí        |                       | PostgreSQL, base `discordia_notifications`                  |
+| `RABBITMQ_URL`                | sí        |                       | Broker compartido                                           |
+| `REDIS_URL`                   | sí        |                       | Revocación de tokens + adapter de Socket.IO                 |
+| `JWT_SECRET`                  | sí        |                       | Mismo secreto que gateway, users y messaging                |
+| `PORT`                        | no        | `4040`                | HTTP + Socket.IO                                            |
+| `LOG_LEVEL`                   | no        | `info`                | `trace`, `debug`, `info`, `warn`, `error` o `fatal`         |
+| `NODE_ENV`                    | no        | `development`         |                                                             |
+| `RABBITMQ_MESSAGING_EXCHANGE` | no        | `discordia.messaging` | Exchange de eventos de messaging                            |
+| `RABBITMQ_SERVERS_EXCHANGE`   | no        | `discordia.servers`   | Exchange de eventos de servers                              |
+| `NOTIFICATION_HISTORY_DAYS`   | no        | `30`                  | Ventana del centro de notificaciones, en días (entero >= 1) |
+| `VAPID_PUBLIC_KEY`            | no        |                       | Clave pública VAPID. Sin las tres, push deshabilitado       |
+| `VAPID_PRIVATE_KEY`           | no        |                       | Clave privada VAPID (secreto)                               |
+| `VAPID_SUBJECT`               | no        |                       | Contacto del servicio: `mailto:...` (o `https:`)            |
 
 La configuración falla al arrancar si falta una variable requerida
 (`src/config/index.ts`). Nunca commitear `.env`; solo `.env.example`.

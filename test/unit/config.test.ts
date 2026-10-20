@@ -105,3 +105,23 @@ test('loadConfig rejects a VAPID_SUBJECT that is not mailto: nor https:', () => 
     });
   }
 });
+
+test('loadConfig keeps a 30-day notification history by default', () => {
+  assert.equal(loadConfig(baseEnv).history.days, 30);
+  assert.equal(loadConfig({ ...baseEnv, NOTIFICATION_HISTORY_DAYS: '' }).history.days, 30);
+});
+
+test('loadConfig reads NOTIFICATION_HISTORY_DAYS', () => {
+  assert.equal(loadConfig({ ...baseEnv, NOTIFICATION_HISTORY_DAYS: '7' }).history.days, 7);
+});
+
+test('loadConfig rejects a NOTIFICATION_HISTORY_DAYS that is not a positive integer', () => {
+  assert.throws(() => loadConfig({ ...baseEnv, NOTIFICATION_HISTORY_DAYS: 'week' }), {
+    message: 'Invalid value for NOTIFICATION_HISTORY_DAYS: expected an integer, got "week"',
+  });
+  for (const value of ['0', '-3']) {
+    assert.throws(() => loadConfig({ ...baseEnv, NOTIFICATION_HISTORY_DAYS: value }), {
+      message: `Invalid value for NOTIFICATION_HISTORY_DAYS: expected a positive integer, got "${value}"`,
+    });
+  }
+});
