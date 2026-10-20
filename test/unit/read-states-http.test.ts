@@ -375,6 +375,9 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
   assert.equal(spec.openapi, '3.0.3');
   assert.deepEqual(Object.keys(spec.paths).sort(), [
     '/livez',
+    '/push/preferences',
+    '/push/subscriptions',
+    '/push/vapid-public-key',
     '/read-states',
     '/read-states/ack-all',
     '/read-states/directs/{conversationId}/ack',
@@ -391,6 +394,11 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
     ['/read-states', 'get'],
     ['/read-states/{channelId}/ack', 'post'],
     ['/read-states/ack-all', 'post'],
+    ['/push/vapid-public-key', 'get'],
+    ['/push/subscriptions', 'post'],
+    ['/push/subscriptions', 'delete'],
+    ['/push/preferences', 'get'],
+    ['/push/preferences', 'put'],
   ] as const) {
     const operation = spec.paths[path][method];
     assert.deepEqual(operation.security, [{ UserId: [] }], path);

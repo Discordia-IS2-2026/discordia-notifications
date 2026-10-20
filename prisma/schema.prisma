@@ -68,9 +68,12 @@ model ReadState {
 
 /// Preferencias por usuario. read_all_at: "marcar todo como leído"; entra en el
 /// GREATEST del señalador junto con read_states.last_read_at y joined_at.
+/// push_enabled: si se le mandan notificaciones push (GET/PUT /push/preferences).
+/// No afecta los no leídos ni los eventos de Socket.IO.
 model UserSetting {
-  userId    String    @id @map("user_id") @db.Uuid
-  readAllAt DateTime? @map("read_all_at") @db.Timestamptz(6)
+  userId      String    @id @map("user_id") @db.Uuid
+  readAllAt   DateTime? @map("read_all_at") @db.Timestamptz(6)
+  pushEnabled Boolean   @default(true) @map("push_enabled")
 
   @@map("user_settings")
 }
@@ -136,4 +139,24 @@ model DirectInboxMessage {
   @@id([recipientId, messageId])
   @@index([recipientId, conversationId, createdAt])
   @@map("direct_inbox")
+}
+
+/// Suscripción de push de un dispositivo o navegador (POST /push/subscriptions).
+/// kind: 'web' (Web Push con VAPID), con CHECK escrito a mano en la migración;
+/// pensado para sumar 'expo'. endpoint es único: si lo registra otro usuario
+/// (otra sesión en el mismo navegador), la suscripción pasa a él. Se borra al
+/// desuscribirse o cuando el push service responde 404/410.
+model PushSubscription {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  kind      String   @default("web")
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@index([userId])
+  @@map("push_subscriptions")
 }

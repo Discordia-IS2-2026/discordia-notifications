@@ -126,6 +126,42 @@ curl -i -X POST http://localhost:4040/read-states/ack-all -H "x-user-id: $USER_I
 > Con el proyecto completo levantado, el gateway rutea `/read-states` a este servicio
 > (inyecta `x-user-id` desde el JWT). Los ejemplos van directo al puerto 4040.
 
+## API REST: notificaciones push
+
+Web Push (VAPID) para menciones y DMs. Decisiones en
+[ADR 0003](docs/adr/ADR-0003-web-push.md) y payload en
+[`docs/contracts/push-notifications.md`](docs/contracts/push-notifications.md). Misma
+identidad (`x-user-id`) y errores que read-states.
+
+| Endpoint                     | Qué hace                                                                                                                                                        |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /push/vapid-public-key` | `{ "publicKey" }` para `pushManager.subscribe({ applicationServerKey })`. 404 si el push está deshabilitado                                                     |
+| `POST /push/subscriptions`   | Body `PushSubscription.toJSON()`: `{ "endpoint", "keys": { "p256dh", "auth" } }`. Upsert por endpoint (si era de otro usuario, pasa al actual). Solo https. 204 |
+| `DELETE /push/subscriptions` | Body `{ "endpoint" }`. Borra la suscripción solo si es del usuario. Idempotente: 204                                                                            |
+| `GET /push/preferences`      | `{ "enabled": true \| false }` (true por defecto)                                                                                                               |
+| `PUT /push/preferences`      | Body `{ "enabled": false }`: no se manda ningún push. No cambia los no leídos ni los eventos de Socket.IO. Responde el valor guardado                           |
+
+Cuándo se manda: después del commit de un `message.created` (un push por mención
+guardada en `mentions`) o de un `dm.created` (uno al destinatario, por la fila en
+`direct_inbox`), a todas las suscripciones del usuario, salvo que tenga
+`push_enabled = false` o que ya lo haya leído (conteo en 0). Se manda aunque tenga la app
+abierta: el Service Worker decide si mostrarlo. Los textos son genéricos ("Te mencionaron
+en un canal", "Tenés 2 mensajes directos sin leer"), sin contenido ni nombres. El ack, el
+ack-all y las preferencias no disparan push.
+
+Envío: TTL de 1 h, hasta 10 envíos simultáneos. 404/410 del push service borra la
+suscripción; 400/413 (y otros 4xx) se loguean sin reintentar; 429, 5xx y timeouts se
+reintentan 2 veces (1 s y 2 s) y después se loguea un warn. Nunca bloquea ni hace fallar
+el procesamiento del evento. Logs solo con ids, nunca el endpoint ni las claves.
+
+Sin `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` y `VAPID_SUBJECT` el push queda
+deshabilitado (warn al arrancar): no se manda nada, pero suscripciones y preferencias
+siguen andando. `/readyz` no depende de esto. Para generarlas:
+
+```bash
+npx web-push generate-vapid-keys   # Public Key -> VAPID_PUBLIC_KEY, Private Key -> VAPID_PRIVATE_KEY
+```
+
 ## Socket.IO
 
 - Path: `/notifications/socket.io` (distinto del de messaging, que usa `/socket.io`).
@@ -204,11 +240,12 @@ socket.on('dm_read_state.updated', (event) => console.log('dm read', event));
 | `deleted_servers`      | Servidores borrados: un `membership.added` tardío no los revive                                                             |
 | `channels`             | Último mensaje por canal (`last_message_id`/`last_message_at`), `server_id` (cuando se conoce) y lápida `deleted_at`        |
 | `read_states`          | Hasta cuándo leyó cada usuario cada canal (`last_read_at`): lo mueven los acks y los mensajes propios                       |
-| `user_settings`        | Preferencias por usuario; hoy solo `read_all_at` ("marcar todo como leído")                                                 |
+| `user_settings`        | Preferencias por usuario: `read_all_at` ("marcar todo como leído") y `push_enabled` (default true)                          |
 | `mentions`             | Una fila por usuario mencionado y mensaje (PK `(user_id, message_id)`), solo en canales vivos. Sin estado de lectura propio |
 | `direct_conversations` | Conversación de DM: los dos participantes (ordenados) y `last_message_at`, que solo avanza                                  |
 | `direct_read_states`   | Hasta cuándo leyó cada participante cada conversación: lo mueven el ack de DM y los DMs propios                             |
 | `direct_inbox`         | Un DM recibido por fila (PK `(recipient_id, message_id)`). Sin estado de lectura propio                                     |
+| `push_subscriptions`   | Suscripción push por dispositivo: `kind` (`'web'`, CHECK), `endpoint` único, claves `p256dh`/`auth` y `user_agent`          |
 
 Un canal tiene no leídos para un usuario cuando
 `channels.last_message_at > GREATEST(read_states.last_read_at, user_settings.read_all_at,
@@ -225,17 +262,20 @@ retrocede.
 
 ## Variables de entorno
 
-| Variable                      | Requerida | Default               | Descripción                                         |
-| ----------------------------- | --------- | --------------------- | --------------------------------------------------- |
-| `DATABASE_URL`                | sí        |                       | PostgreSQL, base `discordia_notifications`          |
-| `RABBITMQ_URL`                | sí        |                       | Broker compartido                                   |
-| `REDIS_URL`                   | sí        |                       | Revocación de tokens + adapter de Socket.IO         |
-| `JWT_SECRET`                  | sí        |                       | Mismo secreto que gateway, users y messaging        |
-| `PORT`                        | no        | `4040`                | HTTP + Socket.IO                                    |
-| `LOG_LEVEL`                   | no        | `info`                | `trace`, `debug`, `info`, `warn`, `error` o `fatal` |
-| `NODE_ENV`                    | no        | `development`         |                                                     |
-| `RABBITMQ_MESSAGING_EXCHANGE` | no        | `discordia.messaging` | Exchange de eventos de messaging                    |
-| `RABBITMQ_SERVERS_EXCHANGE`   | no        | `discordia.servers`   | Exchange de eventos de servers                      |
+| Variable                      | Requerida | Default               | Descripción                                           |
+| ----------------------------- | --------- | --------------------- | ----------------------------------------------------- |
+| `DATABASE_URL`                | sí        |                       | PostgreSQL, base `discordia_notifications`            |
+| `RABBITMQ_URL`                | sí        |                       | Broker compartido                                     |
+| `REDIS_URL`                   | sí        |                       | Revocación de tokens + adapter de Socket.IO           |
+| `JWT_SECRET`                  | sí        |                       | Mismo secreto que gateway, users y messaging          |
+| `PORT`                        | no        | `4040`                | HTTP + Socket.IO                                      |
+| `LOG_LEVEL`                   | no        | `info`                | `trace`, `debug`, `info`, `warn`, `error` o `fatal`   |
+| `NODE_ENV`                    | no        | `development`         |                                                       |
+| `RABBITMQ_MESSAGING_EXCHANGE` | no        | `discordia.messaging` | Exchange de eventos de messaging                      |
+| `RABBITMQ_SERVERS_EXCHANGE`   | no        | `discordia.servers`   | Exchange de eventos de servers                        |
+| `VAPID_PUBLIC_KEY`            | no        |                       | Clave pública VAPID. Sin las tres, push deshabilitado |
+| `VAPID_PRIVATE_KEY`           | no        |                       | Clave privada VAPID (secreto)                         |
+| `VAPID_SUBJECT`               | no        |                       | Contacto del servicio: `mailto:...` (o `https:`)      |
 
 La configuración falla al arrancar si falta una variable requerida
 (`src/config/index.ts`). Nunca commitear `.env`; solo `.env.example`.
