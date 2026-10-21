@@ -40,6 +40,16 @@ export const serverDeletedSchema = serversEnvelope(
   z.object({ serverId: id, deletedAt: timestamp }),
 );
 
+export const serverSuspendedSchema = serversEnvelope(
+  'server.suspended',
+  z.object({ serverId: id, suspendedAt: timestamp }),
+);
+
+export const serverReactivatedSchema = serversEnvelope(
+  'server.reactivated',
+  z.object({ serverId: id, reactivatedAt: timestamp }),
+);
+
 export const channelDeletedSchema = serversEnvelope(
   'channel.deleted',
   z.object({ serverId: id, channelId: id, deletedAt: timestamp }),
@@ -88,6 +98,8 @@ export type MembershipAddedEvent = z.infer<typeof membershipAddedSchema>;
 export type MembershipRevokedEvent = z.infer<typeof membershipRevokedSchema>;
 export type ServerDeletedEvent = z.infer<typeof serverDeletedSchema>;
 export type ChannelDeletedEvent = z.infer<typeof channelDeletedSchema>;
+export type ServerSuspendedEvent = z.infer<typeof serverSuspendedSchema>;
+export type ServerReactivatedEvent = z.infer<typeof serverReactivatedSchema>;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
 export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
 
@@ -95,6 +107,11 @@ export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
 export type MessagingEvent = MessageCreatedEvent | DmCreatedEvent;
 
 export type ServersEvent =
-  MembershipAddedEvent | MembershipRevokedEvent | ServerDeletedEvent | ChannelDeletedEvent;
+  | MembershipAddedEvent
+  | MembershipRevokedEvent
+  | ServerDeletedEvent
+  | ChannelDeletedEvent
+  | ServerSuspendedEvent
+  | ServerReactivatedEvent;
 
 export type ConsumedEvent = ServersEvent | MessagingEvent;

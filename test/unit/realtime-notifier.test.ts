@@ -201,6 +201,22 @@ test('the noop notifier accepts every call', () => {
   noopNotifier.allRead(userId, lastMessageAt);
 });
 
+test('server suspension changes go to the server room and keep the sockets in it', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+
+  createRealtimeNotifier(io, logger).publish([
+    { type: 'server.suspension', serverId, suspended: true },
+    { type: 'server.suspension', serverId, suspended: false },
+  ]);
+
+  // Sin socketsLeave: los sockets tienen que seguir en la room para recibir la reactivación.
+  assert.deepEqual(calls, [
+    ['emit', `server:${serverId}`, 'server.suspended', { serverId }],
+    ['emit', `server:${serverId}`, 'server.reactivated', { serverId }],
+  ]);
+});
+
 test('dm.activity goes only to the recipient room, with ids and createdAt', () => {
   const { io, calls } = fakeIo();
   const conversationId = randomUUID();

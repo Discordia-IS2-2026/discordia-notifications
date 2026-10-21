@@ -96,9 +96,10 @@ const requireRow = <T>(row: T | undefined): T => {
  * (unreadChannels) y del historial de menciones (`read`).
  * - punto de lectura (`read_point`) = GREATEST(last_read_at, read_all_at,
  *   joined_at), con cada NULL como -infinity (nunca leyó / nunca marcó todo);
- * - solo membresías abiertas de servidores no borrados y canales no borrados con
- *   server_id conocido (el JOIN por server_id descarta los NULL): la misma
- *   condición que isLiveChannel, más la membresía.
+ * - solo membresías abiertas de servidores no borrados ni suspendidos (al
+ *   reactivarse vuelven a aparecer con sus señaladores intactos) y canales no
+ *   borrados con server_id conocido (el JOIN por server_id descarta los NULL):
+ *   la condición de isLiveChannel, más la membresía y la suspensión.
  *
  * Algo del canal (su último mensaje, una mención) está sin leer si es posterior
  * a read_point, y leído si no. Columnas: user_id, server_id, channel_id,
@@ -123,6 +124,9 @@ export const channelReadPoints = (userId: string): Prisma.Sql => Prisma.sql`
   WHERE m.user_id = ${userId}::uuid
     AND m.left_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM deleted_servers d WHERE d.server_id = m.server_id)
+    AND NOT EXISTS (
+      SELECT 1 FROM server_suspensions ss WHERE ss.server_id = m.server_id AND ss.suspended
+    )
     AND c.deleted_at IS NULL
 `;
 

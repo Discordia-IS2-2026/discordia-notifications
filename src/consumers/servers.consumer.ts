@@ -16,6 +16,8 @@ export const SERVERS_ROUTING_KEYS = [
   'membership.revoked',
   'server.deleted',
   'channel.deleted',
+  'server.suspended',
+  'server.reactivated',
 ] as const;
 
 export interface ServersConsumerOptions {

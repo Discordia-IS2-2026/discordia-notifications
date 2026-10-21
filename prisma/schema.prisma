@@ -42,6 +42,18 @@ model DeletedServer {
   @@map("deleted_servers")
 }
 
+/// Estado de suspensión de cada servidor (server.suspended / server.reactivated).
+/// occurred_at es el timestamp de dominio del último evento aplicado: uno más
+/// viejo que llega tarde no pisa al más nuevo. Mientras suspended es true, sus
+/// canales no figuran en GET /read-states.
+model ServerSuspension {
+  serverId   String   @id @map("server_id") @db.Uuid
+  suspended  Boolean
+  occurredAt DateTime @map("occurred_at") @db.Timestamptz(6)
+
+  @@map("server_suspensions")
+}
+
 /// Última actividad por canal (message.created) y lápidas de canales borrados.
 model Channel {
   channelId     String    @id @map("channel_id") @db.Uuid

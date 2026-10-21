@@ -12,6 +12,8 @@ import {
   applyMembershipRevoked,
   applyMessageCreated,
   applyServerDeleted,
+  applyServerReactivated,
+  applyServerSuspended,
   isLiveChannel,
 } from '../projections/projections.js';
 import type { Tx } from '../projections/projections.js';
@@ -109,6 +111,19 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
       });
     case 'channel.deleted':
       return { changed: await applyChannelDeleted(tx, event), effects: [] };
+    // Los sockets siguen en server:{id}: así les llega la reactivación.
+    case 'server.suspended':
+      return membershipEffects(await applyServerSuspended(tx, event), {
+        type: 'server.suspension',
+        serverId: event.payload.serverId,
+        suspended: true,
+      });
+    case 'server.reactivated':
+      return membershipEffects(await applyServerReactivated(tx, event), {
+        type: 'server.suspension',
+        serverId: event.payload.serverId,
+        suspended: false,
+      });
   }
 };
 

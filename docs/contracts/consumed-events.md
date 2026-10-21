@@ -9,10 +9,10 @@ No publica eventos en RabbitMQ. Los efectos de tiempo real
 
 ## Colas
 
-| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                  |
-| ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted` |
-| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                               |
+| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                            |
+| ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated` |
+| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                         |
 
 Ambas colas son durables y tienen su DLQ: `<cola>.dlq`, detrás del exchange
 `discordia.notifications.dlx` (direct, routing key = nombre de la cola).
@@ -81,6 +81,20 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
     pasa a ser el mayor entre el existente y `deletedAt`.
   - Marca `deleted_at = deletedAt` en los canales del servidor que todavía no lo
     tienen.
+
+### `server.suspended` / `server.reactivated`
+
+- **Campos usados:** `payload.serverId` y `payload.suspendedAt` / `payload.reactivatedAt`.
+  `reason`, `suspendedBy` y `channelIds` se descartan en el parseo.
+- **Efecto:** upsert en `server_suspensions` (`suspended` true/false) solo si el
+  timestamp es más nuevo que el `occurred_at` guardado: una suspensión que llega tarde
+  después de la reactivación (o al revés) se ignora. Toma el lock del servidor.
+- Mientras `suspended` es true, `GET /read-states` no devuelve canales de ese servidor
+  ni `GET /read-states/history` sus menciones (el filtro está en `channelReadPoints`).
+  No se tocan membresías, canales ni señaladores: al reactivarse vuelve a aparecer
+  como estaba.
+- Emite `server.suspended` / `server.reactivated` a `server:{serverId}` (ver
+  `socket-events.md`).
 
 ### `channel.deleted`
 

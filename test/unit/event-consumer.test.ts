@@ -322,7 +322,14 @@ test('servers and messaging consumers bind their own queues to the expected rout
   assert.equal(MESSAGING_QUEUE, 'discordia-notifications.messaging');
   assert.deepEqual(
     [...SERVERS_ROUTING_KEYS],
-    ['membership.added', 'membership.revoked', 'server.deleted', 'channel.deleted'],
+    [
+      'membership.added',
+      'membership.revoked',
+      'server.deleted',
+      'channel.deleted',
+      'server.suspended',
+      'server.reactivated',
+    ],
   );
   // Solo dm.created de los DMs: dm.updated, dm.deleted y dm.reaction.* traen content.
   assert.deepEqual([...MESSAGING_ROUTING_KEYS], ['message.created', 'dm.created']);

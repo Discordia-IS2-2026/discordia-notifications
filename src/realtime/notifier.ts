@@ -11,6 +11,8 @@ export const READ_STATE_UPDATED = 'read_state.updated';
 export const MEMBERSHIP_REVOKED = 'membership.revoked';
 export const MEMBER_REMOVED = 'member.removed';
 export const MEMBER_ADDED = 'member.added';
+export const SERVER_SUSPENDED = 'server.suspended';
+export const SERVER_REACTIVATED = 'server.reactivated';
 export const DM_ACTIVITY = 'dm.activity';
 export const DM_READ_STATE_UPDATED = 'dm_read_state.updated';
 
@@ -28,6 +30,7 @@ export type RealtimeEffect =
   | { type: 'membership.joined'; userId: string; serverId: string }
   | { type: 'membership.left'; userId: string; serverId: string; reason: string; revokedAt: Date }
   | { type: 'server.closed'; serverId: string }
+  | { type: 'server.suspension'; serverId: string; suspended: boolean }
   | {
       type: 'mention.received';
       userId: string;
@@ -154,6 +157,14 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         const room = serverRoom(effect.serverId);
         attempt(effect.type, { serverId: effect.serverId }, () => {
           io.in(room).socketsLeave(room);
+        });
+        return;
+      }
+      case 'server.suspension': {
+        const { serverId } = effect;
+        const event = effect.suspended ? SERVER_SUSPENDED : SERVER_REACTIVATED;
+        attempt(event, { serverId }, () => {
+          io.to(serverRoom(serverId)).emit(event, { serverId });
         });
         return;
       }

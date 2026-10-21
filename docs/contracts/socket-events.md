@@ -31,14 +31,16 @@ Errores de handshake (`connect_error`, `error.message`):
 | `server:{serverId}` | Los sockets de los miembros activos del servidor        |
 
 - **Al conectar:** el socket entra a `user:{userId}` y a `server:{serverId}` por cada
-  membresía abierta (`left_at` NULL) de un servidor no borrado. Es el mismo criterio de
-  `GET /read-states`.
+  membresía abierta (`left_at` NULL) de un servidor no borrado. Es el criterio de
+  `GET /read-states`, salvo que **incluye los servidores suspendidos**: el socket tiene
+  que estar en la room para recibir `server.reactivated`.
 - **En caliente:** siempre después del commit y solo si el evento se aplicó (no si fue
   duplicado o llegó tarde).
   - `membership.added`: se emite `member.added` a `server:{serverId}` y después los
     sockets del usuario entran a esa room.
   - `membership.revoked`: los sockets del usuario salen de `server:{serverId}`.
   - `server.deleted`: todos los sockets salen de `server:{serverId}`.
+  - `server.suspended` / `server.reactivated`: los sockets **siguen** en la room.
 - **Varias instancias:** las rooms y los emits pasan por el redis-adapter (key
   `discordia-notifications`), así que alcanzan a los sockets de todas las instancias.
 
@@ -187,6 +189,19 @@ una conversación como canal.
 
 ```json
 { "serverId": "uuid", "userId": "uuid" }
+```
+
+### `server.suspended` y `server.reactivated`
+
+- **Room:** `server:{serverId}`.
+- **Cuándo:** después del commit de un `server.suspended` / `server.reactivated` de
+  discordia-servers que se aplicó (no si fue duplicado o llegó tarde).
+- **Uso:** el cliente marca el servidor como suspendido (o activo), sale de sus vistas
+  si las tenía abiertas y vuelve a pedir `GET /servers/me` y `GET /read-states`. No
+  incluye el motivo de la suspensión: es información del staff.
+
+```json
+{ "serverId": "uuid" }
 ```
 
 ## Garantías
