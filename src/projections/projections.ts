@@ -92,7 +92,37 @@ export const applyServerDeleted = async (
     SET deleted_at = ${deletedAt}::timestamptz
     WHERE server_id = ${serverId}::uuid AND deleted_at IS NULL
   `;
-  return inserted + closedMemberships + deletedChannels;
+  const purged = await purgeChannelReadData(
+    tx,
+    Prisma.sql`SELECT channel_id FROM channels WHERE server_id = ${serverId}::uuid`,
+  );
+  // La suspensión ya no tiene sentido: deleted_servers es lo que vale de acá en más.
+  const suspensions = await tx.$executeRaw`
+    DELETE FROM server_suspensions WHERE server_id = ${serverId}::uuid
+  `;
+  return inserted + closedMemberships + deletedChannels + purged + suspensions;
+};
+
+/**
+ * Borrado permanente (US "Eliminar servidor desde el backoffice"): de un canal
+ * borrado solo queda la lápida (channel_id, server_id, deleted_at), que hace
+ * falta para que un evento tardío no lo reviva. Se borran los señaladores de
+ * lectura de todos los usuarios, sus menciones y el puntero al último mensaje,
+ * que messaging ya purgó.
+ */
+const purgeChannelReadData = async (tx: Tx, channelIds: Prisma.Sql): Promise<number> => {
+  const readStates = await tx.$executeRaw`
+    DELETE FROM read_states WHERE channel_id IN (${channelIds})
+  `;
+  const pointers = await tx.$executeRaw`
+    UPDATE channels SET last_message_id = NULL, last_message_at = NULL
+    WHERE channel_id IN (${channelIds}) AND last_message_id IS NOT NULL
+  `;
+  // Las menciones apuntan a mensajes que messaging ya purga: no quedan ni los ids.
+  const mentions = await tx.$executeRaw`
+    DELETE FROM mentions WHERE channel_id IN (${channelIds})
+  `;
+  return readStates + pointers + mentions;
 };
 
 /**
@@ -107,9 +137,11 @@ const applyServerSuspension = async (
   occurredAt: Date,
 ): Promise<number> => {
   await lockServer(tx, serverId);
+  // Un evento de suspensión que llega después del borrado no recrea la fila.
   return tx.$executeRaw`
     INSERT INTO server_suspensions (server_id, suspended, occurred_at)
-    VALUES (${serverId}::uuid, ${suspended}::boolean, ${occurredAt}::timestamptz)
+    SELECT ${serverId}::uuid, ${suspended}::boolean, ${occurredAt}::timestamptz
+    WHERE NOT EXISTS (SELECT 1 FROM deleted_servers WHERE server_id = ${serverId}::uuid)
     ON CONFLICT (server_id) DO UPDATE SET
       suspended = EXCLUDED.suspended,
       occurred_at = EXCLUDED.occurred_at
@@ -133,7 +165,7 @@ export const applyChannelDeleted = async (
   { payload: { serverId, channelId, deletedAt } }: ChannelDeletedEvent,
 ): Promise<number> => {
   await lockServer(tx, serverId);
-  return tx.$executeRaw`
+  const tombstone = await tx.$executeRaw`
     INSERT INTO channels (channel_id, server_id, deleted_at)
     VALUES (${channelId}::uuid, ${serverId}::uuid, ${deletedAt}::timestamptz)
     ON CONFLICT (channel_id) DO UPDATE SET
@@ -141,6 +173,7 @@ export const applyChannelDeleted = async (
       server_id = COALESCE(channels.server_id, EXCLUDED.server_id)
     WHERE channels.deleted_at IS NULL OR channels.server_id IS NULL
   `;
+  return tombstone + (await purgeChannelReadData(tx, Prisma.sql`SELECT ${channelId}::uuid`));
 };
 
 /** Fila de channels tal como quedó después del upsert de message.created. */
@@ -226,6 +259,16 @@ export const applyMessageCreated = async (
   const knownServerId = serverId ?? null;
   if (knownServerId) await lockServer(tx, knownServerId);
 
+  // Un message.created que llega después del borrado del canal (ni la outbox ni
+  // RabbitMQ garantizan orden) no recrea punteros ni señaladores de un contenido
+  // que ya se borró: se registra como procesado sin cambios.
+  const [gone] = await tx.$queryRaw<{ gone: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM channels WHERE channel_id = ${channelId}::uuid AND deleted_at IS NOT NULL
+    ) AS gone
+  `;
+  if (gone?.gone) return { changed: 0, advanced: null, mentioned: null };
+
   // RETURNING solo devuelve la fila si el upsert la tocó. Que el último mensaje
   // sea el de este evento distingue "avanzó" de "solo completó server_id".
   const channelRows = await tx.$queryRaw<ChannelRow[]>`
@@ -264,6 +307,11 @@ export const applyMessageCreated = async (
       c.deleted_at AS "deletedAt"
   `;
   const channel = channelRows[0];
+  if (channel?.deletedAt) {
+    // Nació (o quedó) borrado porque su servidor ya se había borrado: solo la lápida.
+    await purgeChannelReadData(tx, Prisma.sql`SELECT ${channelId}::uuid`);
+    return { changed: channelRows.length, advanced: null, mentioned: null };
+  }
   const advanced =
     channel &&
     channel.lastMessageId.toLowerCase() === messageId.toLowerCase() &&

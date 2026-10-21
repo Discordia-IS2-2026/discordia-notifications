@@ -12,6 +12,7 @@ import type {
   MembershipRevokedEvent,
   MessageCreatedEvent,
   ServerDeletedEvent,
+  ServerSuspendedEvent,
 } from '../../src/events/schemas.js';
 import { disconnectPrisma, prisma } from '../../src/infra/database/prisma.js';
 
@@ -87,6 +88,7 @@ const fixture = () => {
   const cleanup = async () => {
     await prisma.serverMembership.deleteMany({ where: { serverId: { in: ids.servers } } });
     await prisma.deletedServer.deleteMany({ where: { serverId: { in: ids.servers } } });
+    await prisma.serverSuspension.deleteMany({ where: { serverId: { in: ids.servers } } });
     await prisma.channel.deleteMany({ where: { channelId: { in: ids.channels } } });
     await prisma.readState.deleteMany({ where: { channelId: { in: ids.channels } } });
     await prisma.mention.deleteMany({
@@ -240,6 +242,74 @@ test('projections against PostgreSQL', async (t) => {
     const again = await prisma.deletedServer.findUnique({ where: { serverId } });
     assert.equal(again?.deletedAt.toISOString(), at(10).toISOString());
   });
+
+  await t.test(
+    'deleting a server leaves only tombstones: no read states, pointers or suspension',
+    async (st) => {
+      const f = fixture();
+      st.after(f.cleanup);
+      const serverId = f.server();
+      const otherServer = f.server();
+      const [c1, c2, other] = [f.channel(), f.channel(), f.channel()];
+      const reader = f.user();
+      const suspended: ServerSuspendedEvent = {
+        eventId: randomUUID(),
+        type: 'server.suspended',
+        payload: { serverId, suspendedAt: at(1) },
+      };
+
+      await trackServers(suspended);
+      await trackMessaging(messageCreated(c1, at(2), { serverId, authorId: reader }));
+      await trackMessaging(messageCreated(c2, at(3), { serverId }));
+      await trackMessaging(
+        messageCreated(other, at(3), { serverId: otherServer, authorId: reader }),
+      );
+      assert.equal(await prisma.readState.count({ where: { channelId: { in: [c1, c2] } } }), 2);
+
+      assert.equal(await trackServers(serverDeleted(serverId, at(10))), 'applied');
+
+      // Del servidor borrado solo quedan las lápidas: sin señaladores ni puntero al
+      // último mensaje (messaging ya los purgó) ni estado de suspensión.
+      assert.equal(await prisma.readState.count({ where: { channelId: { in: [c1, c2] } } }), 0);
+      for (const channelId of [c1, c2]) {
+        const row = await channelRow(channelId);
+        assert.equal(row?.deletedAt?.toISOString(), at(10).toISOString());
+        assert.equal(row?.serverId, serverId);
+        assert.equal(row?.lastMessageId, null);
+        assert.equal(row?.lastMessageAt, null);
+      }
+      assert.equal(await prisma.serverSuspension.count({ where: { serverId } }), 0);
+      // El otro servidor del mismo usuario queda igual.
+      assert.equal(await prisma.readState.count({ where: { channelId: other } }), 1);
+      assert.ok((await channelRow(other))?.lastMessageId);
+
+      // Eventos tardíos (la outbox no garantiza orden) no reviven nada.
+      await trackMessaging(messageCreated(c1, at(4), { serverId, authorId: reader }));
+      assert.equal(await prisma.readState.count({ where: { channelId: c1 } }), 0);
+      assert.equal((await channelRow(c1))?.lastMessageId, null);
+      await trackServers({ ...suspended, eventId: randomUUID() });
+      assert.equal(await prisma.serverSuspension.count({ where: { serverId } }), 0);
+    },
+  );
+
+  await t.test(
+    'channel.deleted removes the read states and the pointer of that channel',
+    async (st) => {
+      const f = fixture();
+      st.after(f.cleanup);
+      const serverId = f.server();
+      const [gone, kept] = [f.channel(), f.channel()];
+      const reader = f.user();
+      await trackMessaging(messageCreated(gone, at(1), { serverId, authorId: reader }));
+      await trackMessaging(messageCreated(kept, at(1), { serverId, authorId: reader }));
+
+      assert.equal(await trackServers(channelDeleted(serverId, gone, at(5))), 'applied');
+
+      assert.equal(await prisma.readState.count({ where: { channelId: gone } }), 0);
+      assert.equal((await channelRow(gone))?.lastMessageId, null);
+      assert.equal(await prisma.readState.count({ where: { channelId: kept } }), 1);
+    },
+  );
 
   await t.test(
     'a channel.deleted before a message.created keeps the channel deleted',
