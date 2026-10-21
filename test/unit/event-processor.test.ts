@@ -42,7 +42,10 @@ const fakeTx = (counts: number[], rows: unknown[][] = []): FakeTx => {
     $queryRaw: async (strings: TemplateStringsArray) => {
       const statement = sql(strings);
       statements.push(statement);
-      return /pg_advisory_xact_lock/.test(statement) ? [{ locked: 1 }] : (rows.shift() ?? []);
+      if (/pg_advisory_xact_lock/.test(statement)) return [{ locked: 1 }];
+      // Chequeo de canal/servidor borrado de message.created: por defecto, no borrado.
+      if (/AS gone/.test(statement)) return [{ gone: false }];
+      return rows.shift() ?? [];
     },
   } as unknown as Tx;
   return { tx, statements };
@@ -209,10 +212,35 @@ test('message.created updates the channel and the author read state', async () =
     effects: [],
     push: [],
   });
-  // Sin serverId no hay servidor que bloquear.
-  assert.equal(fake.statements.length, 2);
-  assert.match(fake.statements[0] ?? '', /INSERT INTO channels AS c .* RETURNING/);
-  assert.match(fake.statements[1] ?? '', /INSERT INTO read_states AS r .* GREATEST/);
+  // Sin serverId no hay servidor que bloquear: chequeo de borrado, canal y señalador.
+  assert.equal(fake.statements.length, 3);
+  assert.match(fake.statements[0] ?? '', /AS gone/);
+  assert.match(fake.statements[1] ?? '', /INSERT INTO channels AS c .* RETURNING/);
+  assert.match(fake.statements[2] ?? '', /INSERT INTO read_states AS r .* GREATEST/);
+});
+
+test('a late message.created for a deleted channel changes nothing', async () => {
+  const fake = fakeTx([1]);
+  const tx = {
+    ...fake.tx,
+    $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) =>
+      /AS gone/.test(strings.join('?'))
+        ? [{ gone: true }]
+        : (fake.tx.$queryRaw as (s: TemplateStringsArray, ...v: unknown[]) => unknown)(
+            strings,
+            ...values,
+          ),
+  } as unknown as Tx;
+
+  assert.deepEqual(await projectMessagingEvent(tx, messageCreated(serverId)), {
+    changed: 0,
+    effects: [],
+    push: [],
+  });
+  // Ni el puntero al último mensaje ni el señalador del autor: ya se borraron.
+  assert.ok(
+    !fake.statements.some((statement) => /INSERT INTO (channels|read_states)/.test(statement)),
+  );
 });
 
 test('message.created with serverId takes the per-server lock first', async () => {
@@ -224,7 +252,7 @@ test('message.created with serverId takes the per-server lock first', async () =
     push: [],
   });
   assert.match(fake.statements[0] ?? '', /pg_advisory_xact_lock/);
-  assert.equal(fake.statements.length, 3);
+  assert.equal(fake.statements.length, 4);
 });
 
 test('message.created that advances the channel yields channel.activity with the row serverId', async () => {
@@ -287,8 +315,9 @@ test('message.created with mentions inserts a row per recipient and emits mentio
   const { changed, effects } = await projectMessagingEvent(fake.tx, event);
 
   assert.equal(changed, 3);
+  // Lock del servidor, chequeo de borrado, canal, señalador y menciones.
   assert.match(
-    fake.statements[3] ?? '',
+    fake.statements[4] ?? '',
     /INSERT INTO mentions .* ON CONFLICT \(user_id, message_id\) DO NOTHING RETURNING/,
   );
   assert.deepEqual(effects, [
@@ -345,8 +374,8 @@ test('mentions of an older message use the stored channel state to decide', asyn
   const { changed, effects } = await projectMessagingEvent(fake.tx, event);
 
   assert.equal(changed, 1);
-  assert.match(fake.statements[3] ?? '', /SELECT server_id::text AS "serverId", deleted_at/);
-  assert.match(fake.statements[4] ?? '', /INSERT INTO mentions/);
+  assert.match(fake.statements[4] ?? '', /SELECT server_id::text AS "serverId", deleted_at/);
+  assert.match(fake.statements[5] ?? '', /INSERT INTO mentions/);
   assert.deepEqual(
     effects.map((effect) => effect.type),
     ['mention.received'],
@@ -526,7 +555,10 @@ test('a failing emit does not change the outcome', async () => {
   assert.equal(await process({ eventId: randomUUID() }), 'applied');
   assert.deepEqual(
     entries.map(([level, context]) => [level, context.event]),
-    [['warn', 'server.closed']],
+    [
+      ['warn', 'server.deleted'],
+      ['warn', 'server.closed'],
+    ],
   );
 });
 
@@ -650,7 +682,8 @@ test('message.created still goes through the channel projection', async () => {
 
   await projectMessagingEvent(fake.tx, event);
 
-  assert.match(fake.statements[0] ?? '', /INSERT INTO channels AS c/);
+  // Después del chequeo de canal borrado.
+  assert.match(fake.statements[1] ?? '', /INSERT INTO channels AS c/);
   assert.equal(
     fake.statements.some((statement) => /direct_/.test(statement)),
     false,

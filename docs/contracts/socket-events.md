@@ -39,7 +39,8 @@ Errores de handshake (`connect_error`, `error.message`):
   - `membership.added`: se emite `member.added` a `server:{serverId}` y después los
     sockets del usuario entran a esa room.
   - `membership.revoked`: los sockets del usuario salen de `server:{serverId}`.
-  - `server.deleted`: todos los sockets salen de `server:{serverId}`.
+  - `server.deleted`: se emite `server.deleted` a `server:{serverId}` y después todos
+    los sockets salen de esa room.
   - `server.suspended` / `server.reactivated`: los sockets **siguen** en la room.
 - **Varias instancias:** las rooms y los emits pasan por el redis-adapter (key
   `discordia-notifications`), así que alcanzan a los sockets de todas las instancias.
@@ -199,6 +200,19 @@ una conversación como canal.
 - **Uso:** el cliente marca el servidor como suspendido (o activo), sale de sus vistas
   si las tenía abiertas y vuelve a pedir `GET /servers/me` y `GET /read-states`. No
   incluye el motivo de la suspensión: es información del staff.
+
+```json
+{ "serverId": "uuid" }
+```
+
+### `server.deleted`
+
+- **Room:** `server:{serverId}`.
+- **Cuándo:** después del commit de un `server.deleted` de discordia-servers que se
+  aplicó, **antes** de sacar los sockets de la room (si no, nadie lo recibiría). Lo
+  dispara tanto el borrado del owner como el del staff.
+- **Uso:** el cliente saca el servidor de la lista y, si lo tenía abierto, sale de sus
+  vistas. No incluye quién lo borró ni el motivo.
 
 ```json
 { "serverId": "uuid" }

@@ -81,6 +81,13 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
     pasa a ser el mayor entre el existente y `deletedAt`.
   - Marca `deleted_at = deletedAt` en los canales del servidor que todavía no lo
     tienen.
+  - **Borrado permanente:** borra los `read_states` y las `mentions` de todos sus
+    canales, pone en NULL `last_message_id`/`last_message_at` (messaging ya purgó esos
+    mensajes) y borra su fila de `server_suspensions`. Solo quedan las lápidas (`deleted_servers` y
+    `channels` con `deleted_at`), que hacen falta para que un evento tardío no reviva
+    el servidor ni sus canales.
+  - Emite `server.deleted` a `server:{serverId}` y después saca todos los sockets de
+    esa room (ver `socket-events.md`).
 
 ### `server.suspended` / `server.reactivated`
 
@@ -103,6 +110,8 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
   `deleted_at = COALESCE(existente, deletedAt)` y
   `server_id = COALESCE(existente, serverId)`. Si el canal no existía, queda una lápida
   sin datos de mensajes.
+- También borra los `read_states` y las `mentions` del canal y su puntero al último mensaje.
+- `channelCreatedAt` (aditivo, lo usa messaging para la purga) se descarta al parsear.
 
 ## discordia-messaging
 
@@ -126,9 +135,11 @@ Evento plano, sin envoltura (`publishEvent` en
   - Upsert en `channels`: `last_message_id` y `last_message_at` se actualizan solo si
     `createdAt` es posterior al `last_message_at` existente (o si es NULL).
   - `server_id = COALESCE(existente, serverId)`.
+  - Si el canal **ya** tiene `deleted_at` (llegó después de su `channel.deleted` o
+    `server.deleted`), no se toca nada: se registra como procesado sin cambios.
   - Si el `server_id` resultante está en `deleted_servers`, el canal queda con
-    `deleted_at` de ese borrado: `server.deleted` solo pudo marcar los canales que ya
-    conocía.
+    `deleted_at` de ese borrado (`server.deleted` solo pudo marcar los canales que ya
+    conocía) y queda solo la lápida: sin puntero al mensaje ni señalador del autor.
   - Upsert en `read_states` del autor con
     `last_read_at = GREATEST(existente, createdAt)`: tu propio mensaje no te deja el
     canal como no leído.

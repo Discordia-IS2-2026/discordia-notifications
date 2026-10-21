@@ -15,6 +15,7 @@ export const SERVER_SUSPENDED = 'server.suspended';
 export const SERVER_REACTIVATED = 'server.reactivated';
 export const DM_ACTIVITY = 'dm.activity';
 export const DM_READ_STATE_UPDATED = 'dm_read_state.updated';
+export const SERVER_DELETED = 'server.deleted';
 
 export interface ChannelActivity {
   serverId: string;
@@ -155,6 +156,11 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
       }
       case 'server.closed': {
         const room = serverRoom(effect.serverId);
+        // Primero el aviso (los clientes lo sacan de la lista y de la pantalla) y
+        // después se vacía la room: si se vaciara antes, nadie lo recibiría.
+        attempt(SERVER_DELETED, { serverId: effect.serverId }, () => {
+          io.to(room).emit(SERVER_DELETED, { serverId: effect.serverId });
+        });
         attempt(effect.type, { serverId: effect.serverId }, () => {
           io.in(room).socketsLeave(room);
         });

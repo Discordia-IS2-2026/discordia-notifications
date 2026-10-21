@@ -90,6 +90,8 @@ test('membership effects join and leave the server room through the user room', 
       { serverId, reason: 'BANNED', revokedAt: '2026-09-30T12:00:00.000Z' },
     ],
     ['socketsLeave', `user:${userId}`, `server:${serverId}`],
+    // server.deleted sale ANTES de vaciar la room: si no, nadie lo recibiría.
+    ['emit', `server:${serverId}`, 'server.deleted', { serverId }],
     ['socketsLeave', `server:${serverId}`, `server:${serverId}`],
   ]);
 });
