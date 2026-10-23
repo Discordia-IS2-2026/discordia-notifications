@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Valores de prueba (no son secretos reales). Los jobs que no usan servicios
+# solo los necesitan porque src/config y prisma.config.ts los exigen al cargar.
+env:
+  DATABASE_URL: postgresql://discordia:discordia@localhost:5432/discordia_notifications
+  RABBITMQ_URL: amqp://unused
+  REDIS_URL: redis://unused:6379
+  JWT_SECRET: ci-test-secret
+
+jobs:
+  static-checks:
+    name: Static checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Generate Prisma Client
+        run: npm run prisma:generate
+      - name: Validate Prisma schema
+        run: npx prisma validate
+      - name: Check formatting
+        run: npm run format:check
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Generate Prisma Client
+        run: npm run prisma:generate
+      - name: Run tests with coverage thresholds (>= 70%)
+        run: npm run test:coverage
+
+  integration:
+    name: PostgreSQL, RabbitMQ and Redis integration tests
+    runs-on: ubuntu-latest
+    env:
+      RABBITMQ_URL: amqp://guest:guest@localhost:5672
+      REDIS_URL: redis://localhost:6379
+      LOG_LEVEL: warn
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: discordia_notifications
+          POSTGRES_USER: discordia
+          POSTGRES_PASSWORD: discordia
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U discordia -d discordia_notifications"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      rabbitmq:
+        image: rabbitmq:4-management
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Generate Prisma Client
+        run: npm run prisma:generate
+      - name: Ensure the database exists
+        run: npm run db:ensure
+      - name: Apply all migrations to the clean database
+        run: npm run prisma:deploy
+      - name: Run integration tests
+        run: npm run test:integration

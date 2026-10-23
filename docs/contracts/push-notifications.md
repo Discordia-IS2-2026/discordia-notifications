@@ -1,0 +1,92 @@
+# Notificaciones push de discordia-notifications
+
+Payload que este servicio manda por Web Push (VAPID) y que recibe el Service Worker del
+cliente en el evento `push` (`event.data.json()`). Decisiones en
+[ADR 0003](../adr/ADR-0003-web-push.md). Endpoints de suscripción y preferencias: OpenAPI
+(`GET /openapi.json`, tag `Push`).
+
+## Cuándo se manda
+
+| Origen                           | A quién                                                     | Tipo      |
+| -------------------------------- | ----------------------------------------------------------- | --------- |
+| `message.created` con `mentions` | Cada usuario con una fila nueva en `mentions` (no el autor) | `mention` |
+| `dm.created`                     | El destinatario, si se guardó su fila en `direct_inbox`     | `dm`      |
+
+- Después del commit y solo si el evento se aplicó: un duplicado, un DM repetido o una
+  mención en un canal borrado no mandan nada.
+- A todas las suscripciones del usuario (`push_subscriptions`), salvo que tenga
+  `push_enabled = false` o ninguna suscripción.
+- Si el conteo actual ya es 0 (lo leyó antes de que saliera el push), no se manda.
+- Se manda aunque el usuario tenga la app abierta: el Service Worker decide si lo
+  muestra (por ejemplo, no mostrarlo si hay una pestaña visible en esa conversación).
+- El ack, el ack-all y `PUT /push/preferences` nunca mandan push.
+
+## Payload
+
+JSON, sin contenido de mensajes ni nombres de usuarios, canales o servidores. Todos los
+ids son UUID en minúsculas tal como llegaron en el evento.
+
+### `mention`
+
+```json
+{
+  "type": "mention",
+  "title": "Nueva mención",
+  "body": "Te mencionaron en un canal",
+  "tag": "mention:<channelId>",
+  "url": "/servers/<serverId>/channels/<channelId>",
+  "serverId": "uuid",
+  "channelId": "uuid",
+  "messageId": "timeuuid",
+  "mentionCount": 1
+}
+```
+
+- `body` con `mentionCount > 1`: `"Tenés N menciones sin leer en un canal"`.
+- `mentionCount`: menciones sin leer del usuario en ese canal al momento del envío (el
+  mismo valor que `GET /read-states`).
+
+### `dm`
+
+```json
+{
+  "type": "dm",
+  "title": "Nuevo mensaje directo",
+  "body": "Tenés 2 mensajes directos sin leer",
+  "tag": "dm:<conversationId>",
+  "url": "/messages/<conversationId>",
+  "conversationId": "uuid",
+  "messageId": "timeuuid",
+  "unreadCount": 2
+}
+```
+
+- `body` con `unreadCount = 1`: `"Tenés 1 mensaje directo sin leer"`.
+- `unreadCount`: DMs sin leer de esa conversación al momento del envío.
+
+### Campos comunes
+
+| Campo   | Uso en el Service Worker                                                                 |
+| ------- | ---------------------------------------------------------------------------------------- |
+| `title` | `registration.showNotification(title, …)`                                                |
+| `body`  | `options.body`                                                                           |
+| `tag`   | `options.tag`: una notificación nueva del mismo canal o conversación reemplaza la previa |
+| `url`   | Ruta relativa del front (`src/routes/AppRoutes.tsx` de discordia-web) para el click      |
+
+## Garantías de entrega
+
+- **Best effort**, como Socket.IO: los reintentos son en memoria. Si el proceso se
+  reinicia con envíos en curso, esos push se pierden (los no leídos no).
+- TTL de 1 hora en el push service: un dispositivo offline más tiempo no lo recibe.
+- Respuestas del push service:
+
+| Respuesta              | Qué hace                                                  |
+| ---------------------- | --------------------------------------------------------- |
+| 2xx                    | Listo                                                     |
+| 404, 410               | Borra la suscripción (el navegador ya no la tiene)        |
+| 400, 413 y otros 4xx   | `warn`, sin reintentar                                    |
+| 429, 5xx, red, timeout | Hasta 2 reintentos (1 s y 2 s); si sigue fallando, `warn` |
+
+- Hasta 10 envíos simultáneos en total. Un fallo nunca afecta el ack del evento ni los
+  no leídos.
+- Logs solo con tipo, `userId` e id de la suscripción: nunca el endpoint ni las claves.

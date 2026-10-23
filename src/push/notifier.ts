@@ -1,0 +1,176 @@
+import { setTimeout as sleepFor } from 'node:timers/promises';
+
+import type { Logger } from 'pino';
+
+import { buildPushPayload } from './payload.js';
+import type { PushEffect } from './payload.js';
+import type { PushRepository, PushTarget } from './push.repository.js';
+import { pushErrorStatus } from './web-push-sender.js';
+import type { PushSender } from './web-push-sender.js';
+
+export type { PushEffect } from './payload.js';
+
+/**
+ * Notificaciones push, análogo a RealtimeNotifier: se llama después del commit
+ * y solo con eventos aplicados. publish no espera ni tira: los envíos corren en
+ * segundo plano y un fallo va a los logs, sin afectar el ack a RabbitMQ.
+ */
+export interface PushNotifier {
+  publish(effects: readonly PushEffect[]): void;
+  /** Resuelve cuando terminaron los envíos en curso (apagado ordenado y tests). */
+  drain(): Promise<void>;
+}
+
+export interface PushNotifierOptions {
+  repository: Pick<
+    PushRepository,
+    'listTargets' | 'deleteTarget' | 'unreadMentions' | 'unreadDirectMessages'
+  >;
+  sender: PushSender;
+  logger: Logger;
+  /** Cuánto guarda el push service el aviso si el dispositivo está offline. */
+  ttlSeconds?: number;
+  timeoutMs?: number;
+  /** Envíos simultáneos como máximo, entre todos los usuarios. */
+  concurrency?: number;
+  /** Espera antes de cada reintento de un error transitorio (su largo = reintentos). */
+  retryDelaysMs?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const DEFAULT_TTL_SECONDS = 60 * 60;
+const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_CONCURRENCY = 10;
+const DEFAULT_RETRY_DELAYS_MS = [1_000, 2_000];
+
+/** La suscripción ya no existe en el push service: se borra. */
+const isGone = (status: number | undefined) => status === 404 || status === 410;
+/** Sin status (red o timeout), 429 o 5xx: puede andar si se reintenta. */
+const isTransient = (status: number | undefined) =>
+  status === undefined || status === 429 || status >= 500;
+
+/** Código del error de red (ECONNRESET, ETIMEDOUT…), nunca el mensaje: puede traer el endpoint. */
+const errorCode = (error: unknown): string | undefined =>
+  typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : undefined;
+
+/** Ejecuta como máximo `limit` tareas a la vez; las demás esperan su turno. */
+const createLimiter = (limit: number) => {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+    active += 1;
+    try {
+      return await task();
+    } finally {
+      active -= 1;
+      waiting.shift()?.();
+    }
+  };
+};
+
+export const createPushNotifier = ({
+  repository,
+  sender,
+  logger,
+  ttlSeconds = DEFAULT_TTL_SECONDS,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  concurrency = DEFAULT_CONCURRENCY,
+  retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
+  sleep = (ms) => sleepFor(ms),
+}: PushNotifierOptions): PushNotifier => {
+  const limit = createLimiter(concurrency);
+  const inFlight = new Set<Promise<void>>();
+
+  /** Un envío a una suscripción, con reintentos solo para errores transitorios. */
+  const sendTo = async (effect: PushEffect, target: PushTarget, payload: string) => {
+    // Solo ids en los logs: nunca el endpoint ni las claves.
+    const ids = { type: effect.type, userId: effect.userId, subscriptionId: target.id };
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await limit(() => sender.send(target, payload, { ttl: ttlSeconds, timeoutMs }));
+        logger.debug({ ...ids, attempts: attempt + 1 }, 'push sent');
+        return;
+      } catch (error) {
+        const statusCode = pushErrorStatus(error);
+        if (isGone(statusCode)) {
+          try {
+            await repository.deleteTarget(target.id);
+            logger.info({ ...ids, statusCode }, 'push subscription expired; removed');
+          } catch (deleteError) {
+            logger.warn(
+              { ...ids, statusCode, errorCode: errorCode(deleteError) },
+              'push subscription expired; could not remove it',
+            );
+          }
+          return;
+        }
+        const retryDelay = retryDelaysMs[attempt];
+        if (!isTransient(statusCode) || retryDelay === undefined) {
+          logger.warn(
+            { ...ids, statusCode, errorCode: errorCode(error), attempts: attempt + 1 },
+            isTransient(statusCode) ? 'push failed after retries' : 'push rejected',
+          );
+          return;
+        }
+        await sleep(retryDelay);
+      }
+    }
+  };
+
+  const deliver = async (effect: PushEffect): Promise<void> => {
+    const targets = await repository.listTargets(effect.userId);
+    if (targets.length === 0) {
+      logger.debug({ type: effect.type, userId: effect.userId }, 'push skipped: no targets');
+      return;
+    }
+    // El conteo actual, ya commiteado: si el usuario lo leyó antes de llegar
+    // acá (0), no hay nada que avisar.
+    const count =
+      effect.type === 'mention'
+        ? await repository.unreadMentions(effect.userId, effect.channelId)
+        : await repository.unreadDirectMessages(effect.userId, effect.conversationId);
+    if (count === 0) {
+      logger.debug({ type: effect.type, userId: effect.userId }, 'push skipped: already read');
+      return;
+    }
+    const payload = JSON.stringify(buildPushPayload(effect, count));
+    await Promise.all(targets.map((target) => sendTo(effect, target, payload)));
+  };
+
+  const track = (effect: PushEffect): void => {
+    const delivery = deliver(effect)
+      .catch((error: unknown) => {
+        // Base caída o fallo inesperado: el evento ya se aplicó, el push se pierde.
+        logger.warn(
+          { type: effect.type, userId: effect.userId, errorCode: errorCode(error) },
+          'push delivery failed',
+        );
+      })
+      .finally(() => inFlight.delete(delivery));
+    inFlight.add(delivery);
+  };
+
+  return {
+    publish: (effects) => {
+      for (const effect of effects) {
+        try {
+          track(effect);
+        } catch (error) {
+          logger.warn({ type: effect.type, errorCode: errorCode(error) }, 'push delivery failed');
+        }
+      }
+    },
+    drain: async () => {
+      while (inFlight.size > 0) await Promise.all([...inFlight]);
+    },
+  };
+};
+
+/** Push deshabilitado (sin VAPID) y tests que no lo usan: no manda nada. */
+export const noopPushNotifier: PushNotifier = {
+  publish: () => undefined,
+  drain: async () => undefined,
+};

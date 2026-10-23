@@ -1,0 +1,117 @@
+import { z } from 'zod';
+
+// Contratos de los eventos consumidos: ver docs/contracts/consumed-events.md.
+//
+// Los objetos de zod descartan los campos que no declaran: lo que no se lista
+// acá (por ejemplo `content` de message.created) nunca sale del parseo.
+//
+// Los ids se validan como GUID (8-4-4-4-12 hex, lo mismo que acepta el tipo
+// uuid de PostgreSQL) y no como UUID RFC estricto: messageId es un timeuuid de
+// Cassandra y los ids de servers los genera Prisma/randomUUID.
+const id = z.guid();
+// ISO 8601 con zona (Z u offset), como lo emiten Date#toISOString() en ambos servicios.
+const timestamp = z.iso.datetime({ offset: true }).transform((value) => new Date(value));
+
+// --- discordia-servers: { ...payload, eventId, type, occurredAt, payload: {...} } ---
+// Los datos de negocio se leen SIEMPRE de `payload`; eventId y type, de la raíz.
+
+const serversEnvelope = <Type extends string, Payload extends z.ZodType>(
+  type: Type,
+  payload: Payload,
+) =>
+  z.object({
+    eventId: id,
+    type: z.literal(type),
+    payload,
+  });
+
+export const membershipAddedSchema = serversEnvelope(
+  'membership.added',
+  z.object({ serverId: id, userId: id, joinedAt: timestamp }),
+);
+
+export const membershipRevokedSchema = serversEnvelope(
+  'membership.revoked',
+  z.object({ serverId: id, userId: id, revokedAt: timestamp, reason: z.string().optional() }),
+);
+
+export const serverDeletedSchema = serversEnvelope(
+  'server.deleted',
+  z.object({ serverId: id, deletedAt: timestamp }),
+);
+
+export const serverSuspendedSchema = serversEnvelope(
+  'server.suspended',
+  z.object({ serverId: id, suspendedAt: timestamp }),
+);
+
+export const serverReactivatedSchema = serversEnvelope(
+  'server.reactivated',
+  z.object({ serverId: id, reactivatedAt: timestamp }),
+);
+
+export const channelDeletedSchema = serversEnvelope(
+  'channel.deleted',
+  z.object({ serverId: id, channelId: id, deletedAt: timestamp }),
+);
+
+// --- discordia-messaging: evento plano, sin envoltura ---
+
+export const messageCreatedSchema = z.object({
+  eventId: id,
+  type: z.literal('message.created'),
+  channelId: id,
+  messageId: id,
+  authorId: id,
+  createdAt: timestamp,
+  // Ids ya validados por messaging contra los miembros del servidor. Un messaging
+  // sin actualizar no lo manda: default [] (ver docs/contracts/consumed-events.md).
+  mentions: z.array(id).default([]),
+  // CA3: messaging lo manda cuando @everyone fue aceptado. El fan-out ya usa
+  // `mentions` expandido; se declara para documentar el contrato y validar el
+  // tipo si viene. Un messaging viejo no lo manda (optional).
+  mentionsEveryone: z.boolean().optional(),
+  // Messaging lo publica cuando su chequeo de membresía lo devuelve; sigue siendo
+  // opcional (un evento sin él se aplica igual, sin atribuir el canal a un servidor).
+  serverId: id.nullish(),
+});
+
+// dm.created: mensaje directo nuevo. Sin content por contrato (y si llegara, el
+// objeto lo descarta). Nunca se publica con bloqueo ni para reintentos.
+// dm.updated, dm.deleted y dm.reaction.* no se consumen: traen el content.
+export const dmCreatedSchema = z
+  .object({
+    eventId: id,
+    type: z.literal('dm.created'),
+    conversationId: id,
+    messageId: id,
+    senderId: id,
+    recipientId: id,
+    createdAt: timestamp,
+  })
+  .refine((event) => event.senderId.toLowerCase() !== event.recipientId.toLowerCase(), {
+    message: 'senderId and recipientId must differ',
+    path: ['recipientId'],
+  });
+
+export type MembershipAddedEvent = z.infer<typeof membershipAddedSchema>;
+export type MembershipRevokedEvent = z.infer<typeof membershipRevokedSchema>;
+export type ServerDeletedEvent = z.infer<typeof serverDeletedSchema>;
+export type ChannelDeletedEvent = z.infer<typeof channelDeletedSchema>;
+export type ServerSuspendedEvent = z.infer<typeof serverSuspendedSchema>;
+export type ServerReactivatedEvent = z.infer<typeof serverReactivatedSchema>;
+export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
+export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
+
+/** Lo que llega por la cola de messaging: mensajes de canal y DMs nuevos. */
+export type MessagingEvent = MessageCreatedEvent | DmCreatedEvent;
+
+export type ServersEvent =
+  | MembershipAddedEvent
+  | MembershipRevokedEvent
+  | ServerDeletedEvent
+  | ChannelDeletedEvent
+  | ServerSuspendedEvent
+  | ServerReactivatedEvent;
+
+export type ConsumedEvent = ServersEvent | MessagingEvent;
