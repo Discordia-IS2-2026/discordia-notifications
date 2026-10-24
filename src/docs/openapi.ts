@@ -265,6 +265,62 @@ export const openapi = {
         },
       },
     },
+    '/push/devices': {
+      post: {
+        tags: ['Push'],
+        operationId: 'savePushDevice',
+        summary: 'Registrar el dispositivo mobile (Expo Push) de esta sesión',
+        description:
+          'Upsert por token: si el token ya estaba registrado por otro usuario (otra sesión en el mismo dispositivo), pasa al usuario actual. El token es el de `getExpoPushTokenAsync` (`ExponentPushToken[...]`). Guarda el User-Agent del request. No depende de VAPID. Los dispositivos que Expo da por no registrados (`DeviceNotRegistered`, en el ticket o en el receipt) se borran solos.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushDevice' },
+              example: { token: 'ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]', platform: 'android' },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Dispositivo guardado (nuevo o actualizado)' },
+          '400': errorResponse(
+            'JSON inválido, campos de más, token que no es ExponentPushToken[...] o platform inválida',
+          ),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('POST, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+      delete: {
+        tags: ['Push'],
+        operationId: 'deletePushDevice',
+        summary: 'Dar de baja el dispositivo mobile (al cerrar sesión)',
+        description:
+          'Borra el dispositivo solo si es del usuario. Idempotente: 204 también si no existía o era de otro usuario.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushDeviceRemoval' },
+              example: { token: 'ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]' },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Dispositivo borrado (o no había nada que borrar)' },
+          '400': errorResponse('JSON inválido o cuerpo distinto de { token }'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('POST, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
     '/push/preferences': {
       get: {
         tags: ['Push'],
@@ -289,7 +345,7 @@ export const openapi = {
         operationId: 'setPushPreferences',
         summary: 'Activar o desactivar las notificaciones push',
         description:
-          'Con enabled = false no se manda ningún push a ningún dispositivo del usuario (las suscripciones se conservan); los indicadores dentro de la app siguen igual. Responde con el valor guardado.',
+          'Con enabled = false no se manda ningún push a ningún navegador ni dispositivo mobile del usuario (las suscripciones se conservan); los indicadores dentro de la app siguen igual. Responde con el valor guardado.',
         security: [{ UserId: [] }],
         requestBody: {
           required: true,
@@ -538,6 +594,28 @@ export const openapi = {
         additionalProperties: false,
         required: ['endpoint'],
         properties: { endpoint: { type: 'string', maxLength: 2048 } },
+      },
+      PushDevice: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['token', 'platform'],
+        properties: {
+          token: {
+            type: 'string',
+            maxLength: 256,
+            pattern: '^Expo(nent)?PushToken\\[.+\\]$',
+            description: 'Token de Expo Push del dispositivo (`getExpoPushTokenAsync`)',
+          },
+          platform: { type: 'string', enum: ['android', 'ios'] },
+        },
+      },
+      PushDeviceRemoval: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['token'],
+        properties: {
+          token: { type: 'string', maxLength: 256, pattern: '^Expo(nent)?PushToken\\[.+\\]$' },
+        },
       },
       PushPreferences: {
         type: 'object',

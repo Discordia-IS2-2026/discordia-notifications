@@ -73,6 +73,29 @@ ids son UUID en minúsculas tal como llegaron en el evento.
 | `tag`   | `options.tag`: una notificación nueva del mismo canal o conversación reemplaza la previa |
 | `url`   | Ruta relativa del front (`src/routes/AppRoutes.tsx` de discordia-web) para el click      |
 
+### Dispositivos mobile (Expo Push)
+
+A los dispositivos (`kind = 'expo'`, `POST /push/devices`) se les manda un mensaje de la
+API de Expo por dispositivo, con el mismo `title` y `body` y `data` solo con ids (sin
+`tag` ni `url`, que son de la web):
+
+```json
+{
+  "to": "ExponentPushToken[…]",
+  "title": "Nueva mención",
+  "body": "Te mencionaron en un canal",
+  "data": { "type": "mention", "serverId": "…", "channelId": "…", "messageId": "…" },
+  "sound": "default",
+  "priority": "high",
+  "channelId": "default"
+}
+```
+
+- `data` de un DM: `{ "type": "dm", "conversationId": "…", "messageId": "…" }`.
+- `channelId: "default"`: el canal de notificaciones de Android que crea la app.
+- La app decide qué abrir al tocarla: mención → el canal (`serverId`, `channelId`); DM →
+  la conversación (`conversationId`).
+
 ## Garantías de entrega
 
 - **Best effort**, como Socket.IO: los reintentos son en memoria. Si el proceso se
@@ -90,3 +113,7 @@ ids son UUID en minúsculas tal como llegaron en el evento.
 - Hasta 10 envíos simultáneos en total. Un fallo nunca afecta el ack del evento ni los
   no leídos.
 - Logs solo con tipo, `userId` e id de la suscripción: nunca el endpoint ni las claves.
+- **Expo Push:** un envío batch por efecto (lotes de 100). `DeviceNotRegistered` en el
+  ticket o en el receipt (pedido una vez, ~15 min después, en memoria) borra el
+  dispositivo; otros errores de ticket o receipt van a `warn`. 429, 5xx y errores de red
+  se reintentan 2 veces (1 s y 2 s). El token nunca se loguea.

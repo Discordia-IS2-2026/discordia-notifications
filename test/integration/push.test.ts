@@ -11,9 +11,10 @@ import {
 } from '../../src/consumers/event-processor.js';
 import type { DmCreatedEvent, MessageCreatedEvent } from '../../src/events/schemas.js';
 import { disconnectPrisma, prisma } from '../../src/infra/database/prisma.js';
+import { createExpoPushSender } from '../../src/push/expo-push-sender.js';
 import { createPushNotifier } from '../../src/push/notifier.js';
 import { createPushRepository } from '../../src/push/push.repository.js';
-import type { PushTarget } from '../../src/push/push.repository.js';
+import type { WebPushTarget } from '../../src/push/push.repository.js';
 import type { PushSender } from '../../src/push/web-push-sender.js';
 import { createReadStatesRepository } from '../../src/read-states/read-states.repository.js';
 import { spyLogger } from '../helpers/fake-io.js';
@@ -45,7 +46,7 @@ test('push notifications against PostgreSQL', async (t) => {
 
   // Respuestas del push service por endpoint (por defecto, ok).
   const responses = new Map<string, number>();
-  const sent: Array<{ target: PushTarget; payload: Record<string, unknown> }> = [];
+  const sent: Array<{ target: WebPushTarget; payload: Record<string, unknown> }> = [];
   const sender: PushSender = {
     send: async (target, payload) => {
       sent.push({ target, payload: JSON.parse(payload) });
@@ -54,9 +55,32 @@ test('push notifications against PostgreSQL', async (t) => {
     },
   };
   const repository = createPushRepository(prisma);
+  // Expo: el sender real contra un fetch falso que responde un ticket por mensaje
+  // (ok, o DeviceNotRegistered para los tokens en `unregistered`).
+  const unregistered = new Set<string>();
+  const expoBatches: Array<{ to: string; data: Record<string, unknown> }[]> = [];
+  const expo = createExpoPushSender({
+    logger: spyLogger().logger,
+    removeTarget: (id) => repository.deleteTarget(id),
+    fetch: (async (_url: string, init: RequestInit) => {
+      const messages = JSON.parse(String(init.body)) as Array<{
+        to: string;
+        data: Record<string, unknown>;
+      }>;
+      expoBatches.push(messages);
+      const data = messages.map(({ to }, n) =>
+        unregistered.has(to)
+          ? { status: 'error', details: { error: 'DeviceNotRegistered' } }
+          : { status: 'ok', id: `ticket-${n}` },
+      );
+      return new Response(JSON.stringify({ data }), { status: 200 });
+    }) as typeof fetch,
+    schedule: () => () => undefined,
+  });
   const push = createPushNotifier({
     repository,
     sender,
+    expo,
     logger: spyLogger().logger,
     sleep: async () => undefined,
   });
@@ -127,6 +151,27 @@ test('push notifications against PostgreSQL', async (t) => {
   };
 
   const sentTo = (endpoint: string) => sent.filter((call) => call.target.endpoint === endpoint);
+  const newToken = () => `ExponentPushToken[${randomUUID()}]`;
+  const registerDevice = async (userId: string, token: string, platform = 'android') => {
+    const response = await request('POST', '/push/devices', userId, { token, platform });
+    assert.equal(response.status, 204);
+  };
+  /** INSERT directo (sin la API) para probar los CHECK de la tabla. */
+  const insertRaw = (
+    kind: string,
+    endpoint: string,
+    keys: { p256dh: string | null; auth: string | null },
+    platform: string | null,
+  ) =>
+    prisma.$executeRaw`
+      INSERT INTO push_subscriptions (user_id, kind, endpoint, p256dh, auth, platform)
+      VALUES (${track('users')}::uuid, ${kind}, ${endpoint}, ${keys.p256dh}, ${keys.auth}, ${platform})
+    `;
+  const violates = (constraint: string) => (error: unknown) => {
+    const text = `${String(error)} ${JSON.stringify(error, Object.getOwnPropertyNames(error ?? {}))}`;
+    assert.match(text, new RegExp(constraint));
+    return true;
+  };
 
   await t.test('subscriptions are upserted by endpoint and move to the last user', async () => {
     const [alice, bob] = [track('users'), track('users')];
@@ -151,6 +196,125 @@ test('push notifications against PostgreSQL', async (t) => {
     assert.equal(await subscriptionOf(endpoint), null);
     assert.equal((await request('DELETE', '/push/subscriptions', bob, { endpoint })).status, 204);
   });
+
+  await t.test(
+    'the CHECKs: web needs its keys, expo does not; kind and platform are closed sets',
+    async () => {
+      const noKeys = { p256dh: null, auth: null };
+
+      await assert.rejects(
+        insertRaw('web', newEndpoint(), noKeys, null),
+        violates('push_subscriptions_web_keys'),
+      );
+      await assert.rejects(
+        insertRaw('web', newEndpoint(), { p256dh: keys.p256dh, auth: null }, null),
+        violates('push_subscriptions_web_keys'),
+      );
+      assert.equal(await insertRaw('expo', newToken(), noKeys, 'android'), 1);
+      assert.equal(await insertRaw('expo', newToken(), noKeys, null), 1);
+      assert.equal(await insertRaw('web', newEndpoint(), keys, null), 1);
+      await assert.rejects(
+        insertRaw('apns', newToken(), noKeys, 'ios'),
+        violates('push_subscriptions_kind'),
+      );
+      await assert.rejects(
+        insertRaw('expo', newToken(), noKeys, 'windows'),
+        violates('push_subscriptions_platform'),
+      );
+    },
+  );
+
+  await t.test(
+    'devices are upserted by token, move to the last user, and only the owner deletes',
+    async () => {
+      const [alice, bob] = [track('users'), track('users')];
+      const token = newToken();
+
+      await registerDevice(alice, token);
+      const first = await subscriptionOf(token);
+      assert.equal(first?.userId, alice);
+      assert.equal(first?.kind, 'expo');
+      assert.equal(first?.platform, 'android');
+      assert.equal(first?.p256dh, null);
+      assert.equal(first?.auth, null);
+
+      // Otro usuario inicia sesión en el mismo teléfono: el token pasa a Bob.
+      await registerDevice(bob, token, 'ios');
+      const moved = await subscriptionOf(token);
+      assert.equal(moved?.id, first?.id);
+      assert.equal(moved?.userId, bob);
+      assert.equal(moved?.platform, 'ios');
+
+      // Alice ya no es dueña: su DELETE no lo borra (y responde 204 igual).
+      assert.equal((await request('DELETE', '/push/devices', alice, { token })).status, 204);
+      assert.ok(await subscriptionOf(token));
+      // El DELETE de dispositivos no borra una suscripción web con ese valor (no hay), ni al revés.
+      assert.equal(
+        (await request('DELETE', '/push/subscriptions', bob, { endpoint: token })).status,
+        204,
+      );
+      assert.ok(await subscriptionOf(token));
+      assert.equal((await request('DELETE', '/push/devices', bob, { token })).status, 204);
+      assert.equal(await subscriptionOf(token), null);
+    },
+  );
+
+  await t.test('listTargets returns browsers and devices with the shape of each kind', async () => {
+    const userId = track('users');
+    const [endpoint, token] = [newEndpoint(), newToken()];
+    await subscribe(userId, endpoint);
+    await registerDevice(userId, token);
+
+    const targets = await repository.listTargets(userId);
+    const web = targets.find((target) => target.kind === 'web');
+    const device = targets.find((target) => target.kind === 'expo');
+    assert.equal(targets.length, 2);
+    assert.deepEqual(web && { ...web, id: undefined }, {
+      id: undefined,
+      kind: 'web',
+      endpoint,
+      p256dh: keys.p256dh,
+      auth: keys.auth,
+    });
+    assert.deepEqual(device && { ...device, id: undefined }, {
+      id: undefined,
+      kind: 'expo',
+      token,
+      platform: 'android',
+    });
+
+    // Con el push desactivado no hay destinatarios de ningún tipo.
+    await request('PUT', '/push/preferences', userId, { enabled: false });
+    assert.deepEqual(await repository.listTargets(userId), []);
+  });
+
+  await t.test(
+    'a dm.created reaches browsers and devices; DeviceNotRegistered removes the device',
+    async () => {
+      const [alice, bob] = [track('users'), track('users')];
+      const conversation = track('conversations');
+      const [laptop, phone, oldPhone] = [newEndpoint(), newToken(), newToken()];
+      await subscribe(bob, laptop);
+      await registerDevice(bob, phone);
+      await registerDevice(bob, oldPhone);
+      unregistered.add(oldPhone);
+      const batchesBefore = expoBatches.length;
+
+      const event = await dm(conversation, alice, bob, 9);
+
+      assert.equal(sentTo(laptop).length, 1);
+      const batches = expoBatches.slice(batchesBefore);
+      assert.equal(batches.length, 1, 'one Expo batch per effect');
+      assert.deepEqual(batches[0]?.map((message) => message.to).sort(), [phone, oldPhone].sort());
+      assert.deepEqual(batches[0]?.[0]?.data, {
+        type: 'dm',
+        conversationId: conversation,
+        messageId: event.messageId,
+      });
+      assert.equal(await subscriptionOf(oldPhone), null);
+      assert.ok(await subscriptionOf(phone));
+    },
+  );
 
   await t.test('preferences default to enabled and persist', async () => {
     const userId = track('users');

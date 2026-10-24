@@ -90,6 +90,11 @@ export const createApp = ({
         return;
       }
 
+      if (pushController && /^\/push\/devices\/?$/.test(pathname)) {
+        await pushController.devices(req, res);
+        return;
+      }
+
       if (pushController && /^\/push\/preferences\/?$/.test(pathname)) {
         await pushController.preferences(req, res);
         return;

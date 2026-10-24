@@ -36,10 +36,15 @@ export interface VapidConfig {
 }
 
 export interface PushConfig {
-  /** null: push deshabilitado (falta alguna VAPID_*). No afecta /readyz. */
+  /** null: push web deshabilitado (falta alguna VAPID_*). No afecta /readyz ni a Expo. */
   vapid: VapidConfig | null;
   /** Variables VAPID_* que faltan, para el warn del arranque. */
   missing: string[];
+  /**
+   * Access token de Expo (EXPO_ACCESS_TOKEN), opcional: solo hace falta si el
+   * proyecto tiene activada la "seguridad de push" en Expo. null si no está.
+   */
+  expoAccessToken: string | null;
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -87,8 +92,9 @@ const VAPID_VARIABLES = ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT
  * sí falla rápido: es un error de configuración, no una ausencia.
  */
 const loadPushConfig = (env: Env): PushConfig => {
+  const expoAccessToken = env.EXPO_ACCESS_TOKEN || null;
   const missing = VAPID_VARIABLES.filter((name) => !env[name]);
-  if (missing.length > 0) return { vapid: null, missing };
+  if (missing.length > 0) return { vapid: null, missing, expoAccessToken };
 
   const subject = env.VAPID_SUBJECT as string;
   if (!/^(mailto:|https:\/\/)\S+$/.test(subject)) {
@@ -101,6 +107,7 @@ const loadPushConfig = (env: Env): PushConfig => {
       subject,
     },
     missing: [],
+    expoAccessToken,
   };
 };
 

@@ -1,7 +1,7 @@
 import webpush from 'web-push';
 
 import type { VapidConfig } from '../config/index.js';
-import type { PushTarget } from './push.repository.js';
+import type { WebPushTarget } from './push.repository.js';
 
 export interface PushSendOptions {
   /** Segundos que el push service guarda el mensaje si el dispositivo está offline. */
@@ -16,7 +16,7 @@ export interface PushSendOptions {
  * sin él si falló la red o el timeout.
  */
 export interface PushSender {
-  send(target: PushTarget, payload: string, options: PushSendOptions): Promise<void>;
+  send(target: WebPushTarget, payload: string, options: PushSendOptions): Promise<void>;
 }
 
 /** El status del push service si el error vino de una respuesta HTTP; si no, undefined. */

@@ -2,9 +2,10 @@ import { setTimeout as sleepFor } from 'node:timers/promises';
 
 import type { Logger } from 'pino';
 
-import { buildPushPayload } from './payload.js';
+import type { ExpoPushSender } from './expo-push-sender.js';
+import { buildExpoPushData, buildPushPayload } from './payload.js';
 import type { PushEffect } from './payload.js';
-import type { PushRepository, PushTarget } from './push.repository.js';
+import type { ExpoPushTarget, PushRepository, WebPushTarget } from './push.repository.js';
 import { pushErrorStatus } from './web-push-sender.js';
 import type { PushSender } from './web-push-sender.js';
 
@@ -26,12 +27,15 @@ export interface PushNotifierOptions {
     PushRepository,
     'listTargets' | 'deleteTarget' | 'unreadMentions' | 'unreadDirectMessages'
   >;
-  sender: PushSender;
+  /** Web Push. null si falta VAPID: los navegadores no reciben nada, los dispositivos sí. */
+  sender: PushSender | null;
+  /** Expo Push (dispositivos mobile). null o ausente: los dispositivos no reciben nada. */
+  expo?: ExpoPushSender | null;
   logger: Logger;
   /** Cuánto guarda el push service el aviso si el dispositivo está offline. */
   ttlSeconds?: number;
   timeoutMs?: number;
-  /** Envíos simultáneos como máximo, entre todos los usuarios. */
+  /** Envíos web simultáneos como máximo, entre todos los usuarios (no limita a Expo). */
   concurrency?: number;
   /** Espera antes de cada reintento de un error transitorio (su largo = reintentos). */
   retryDelaysMs?: readonly number[];
@@ -74,6 +78,7 @@ const createLimiter = (limit: number) => {
 export const createPushNotifier = ({
   repository,
   sender,
+  expo = null,
   logger,
   ttlSeconds = DEFAULT_TTL_SECONDS,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -84,8 +89,13 @@ export const createPushNotifier = ({
   const limit = createLimiter(concurrency);
   const inFlight = new Set<Promise<void>>();
 
-  /** Un envío a una suscripción, con reintentos solo para errores transitorios. */
-  const sendTo = async (effect: PushEffect, target: PushTarget, payload: string) => {
+  /** Un envío a una suscripción web, con reintentos solo para errores transitorios. */
+  const sendTo = async (
+    sender: PushSender,
+    effect: PushEffect,
+    target: WebPushTarget,
+    payload: string,
+  ) => {
     // Solo ids en los logs: nunca el endpoint ni las claves.
     const ids = { type: effect.type, userId: effect.userId, subscriptionId: target.id };
     for (let attempt = 0; ; attempt += 1) {
@@ -136,8 +146,39 @@ export const createPushNotifier = ({
       logger.debug({ type: effect.type, userId: effect.userId }, 'push skipped: already read');
       return;
     }
-    const payload = JSON.stringify(buildPushPayload(effect, count));
-    await Promise.all(targets.map((target) => sendTo(effect, target, payload)));
+    const payload = buildPushPayload(effect, count);
+    const ids = { type: effect.type, userId: effect.userId };
+    const browsers = targets.filter((target): target is WebPushTarget => target.kind === 'web');
+    const devices = targets.filter((target): target is ExpoPushTarget => target.kind === 'expo');
+    const sends: Array<Promise<void>> = [];
+
+    if (browsers.length > 0) {
+      if (sender) {
+        const serialized = JSON.stringify(payload);
+        sends.push(...browsers.map((target) => sendTo(sender, effect, target, serialized)));
+      } else {
+        logger.debug(
+          { ...ids, targets: browsers.length },
+          'web push skipped: VAPID not configured',
+        );
+      }
+    }
+    // Los dispositivos van en un solo envío batch por efecto, fuera del límite de
+    // concurrencia de web. Mismo título y cuerpo; `data` solo con ids (sin la url web).
+    if (devices.length > 0) {
+      if (expo) {
+        sends.push(
+          expo.send(devices, {
+            title: payload.title,
+            body: payload.body,
+            data: buildExpoPushData(effect),
+          }),
+        );
+      } else {
+        logger.debug({ ...ids, targets: devices.length }, 'expo push skipped: not configured');
+      }
+    }
+    await Promise.all(sends);
   };
 
   const track = (effect: PushEffect): void => {
@@ -169,7 +210,7 @@ export const createPushNotifier = ({
   };
 };
 
-/** Push deshabilitado (sin VAPID) y tests que no lo usan: no manda nada. */
+/** Tests y usos sin push: no manda nada. */
 export const noopPushNotifier: PushNotifier = {
   publish: () => undefined,
   drain: async () => undefined,

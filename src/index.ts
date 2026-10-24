@@ -15,7 +15,8 @@ import {
   initRedisClients,
 } from './infra/redis.js';
 import { loggerFor } from './logging/logger.js';
-import { createPushNotifier, noopPushNotifier } from './push/notifier.js';
+import { createExpoPushSender } from './push/expo-push-sender.js';
+import { createPushNotifier } from './push/notifier.js';
 import { createPushRepository } from './push/push.repository.js';
 import { createWebPushSender } from './push/web-push-sender.js';
 import { createReadStatesRepository } from './read-states/read-states.repository.js';
@@ -45,23 +46,28 @@ const main = async (): Promise<void> => {
   });
   const realtime = createRealtimeNotifier(io, loggerFor('realtime'));
 
-  // Push opcional: sin VAPID no se manda nada, pero la API de suscripciones y
-  // preferencias sigue andando. /readyz no depende de esto.
+  // Web Push opcional: sin VAPID no se manda a los navegadores, pero la API de
+  // suscripciones y preferencias sigue andando y los dispositivos mobile (Expo
+  // Push, que no necesita configuración) siguen recibiendo. /readyz no depende de esto.
   const pushRepository = createPushRepository(prisma);
-  const { vapid } = config.push;
+  const { vapid, expoAccessToken } = config.push;
   if (!vapid) {
     logger.warn(
       { missing: config.push.missing },
-      'push notifications disabled: VAPID not configured',
+      'web push disabled: VAPID not configured (mobile push still enabled)',
     );
   }
-  const push = vapid
-    ? createPushNotifier({
-        repository: pushRepository,
-        sender: createWebPushSender(vapid),
-        logger: loggerFor('push'),
-      })
-    : noopPushNotifier;
+  const expoPush = createExpoPushSender({
+    logger: loggerFor('expo-push'),
+    removeTarget: (id) => pushRepository.deleteTarget(id),
+    accessToken: expoAccessToken,
+  });
+  const push = createPushNotifier({
+    repository: pushRepository,
+    sender: vapid ? createWebPushSender(vapid) : null,
+    expo: expoPush,
+    logger: loggerFor('push'),
+  });
 
   // Consumidores registrados antes de start(): se aplican en cada (re)conexión.
   // El prefetch (10) lo fija RabbitMQConnection sobre el channel compartido.
@@ -123,8 +129,10 @@ const main = async (): Promise<void> => {
       await io.close();
       // Después de cerrar los sockets: el adapter usa Redis hasta ese momento.
       await rabbitmq.close();
-      // Los push en curso usan la base: antes de desconectar Prisma.
+      // Los push en curso usan la base: antes de desconectar Prisma. Los receipts
+      // de Expo pendientes se cancelan (best effort, en memoria).
       await push.drain();
+      expoPush.close();
       await closeRedisClients();
       await disconnectPrisma();
       logger.info('shutdown complete');
