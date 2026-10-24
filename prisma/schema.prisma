@@ -158,18 +158,23 @@ model DirectInboxMessage {
   @@map("direct_inbox")
 }
 
-/// Suscripción de push de un dispositivo o navegador (POST /push/subscriptions).
-/// kind: 'web' (Web Push con VAPID), con CHECK escrito a mano en la migración;
-/// pensado para sumar 'expo'. endpoint es único: si lo registra otro usuario
-/// (otra sesión en el mismo navegador), la suscripción pasa a él. Se borra al
-/// desuscribirse o cuando el push service responde 404/410.
+/// Suscripción de push de un navegador (POST /push/subscriptions) o de un
+/// dispositivo mobile (POST /push/devices). kind, con CHECK escrito a mano en la
+/// migración: 'web' (Web Push con VAPID, con p256dh y auth obligatorios por otro
+/// CHECK) o 'expo' (Expo Push: endpoint es el ExponentPushToken[...], sin claves,
+/// con platform 'android' | 'ios'). endpoint es único: si lo registra otro usuario
+/// (otra sesión en el mismo navegador o dispositivo), la suscripción pasa a él. Se
+/// borra al desuscribirse o cuando el push service la da por vencida (404/410 en
+/// Web Push, DeviceNotRegistered en Expo).
 model PushSubscription {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId    String   @map("user_id") @db.Uuid
   kind      String   @default("web")
   endpoint  String   @unique
-  p256dh    String
-  auth      String
+  p256dh    String?
+  auth      String?
+  /// Solo kind = 'expo': 'android' | 'ios' (CHECK en la migración).
+  platform  String?
   userAgent String?  @map("user_agent")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
