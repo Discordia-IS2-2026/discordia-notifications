@@ -146,13 +146,15 @@ Web Push (VAPID) para menciones y DMs. Decisiones en
 [`docs/contracts/push-notifications.md`](docs/contracts/push-notifications.md). Misma
 identidad (`x-user-id`) y errores que read-states.
 
-| Endpoint                     | Qué hace                                                                                                                                                        |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /push/vapid-public-key` | `{ "publicKey" }` para `pushManager.subscribe({ applicationServerKey })`. 404 si el push está deshabilitado                                                     |
-| `POST /push/subscriptions`   | Body `PushSubscription.toJSON()`: `{ "endpoint", "keys": { "p256dh", "auth" } }`. Upsert por endpoint (si era de otro usuario, pasa al actual). Solo https. 204 |
-| `DELETE /push/subscriptions` | Body `{ "endpoint" }`. Borra la suscripción solo si es del usuario. Idempotente: 204                                                                            |
-| `GET /push/preferences`      | `{ "enabled": true \| false }` (true por defecto)                                                                                                               |
-| `PUT /push/preferences`      | Body `{ "enabled": false }`: no se manda ningún push. No cambia los no leídos ni los eventos de Socket.IO. Responde el valor guardado                           |
+| Endpoint                     | Qué hace                                                                                                                                                                     |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /push/vapid-public-key` | `{ "publicKey" }` para `pushManager.subscribe({ applicationServerKey })`. 404 si el push está deshabilitado                                                                  |
+| `POST /push/subscriptions`   | Body `PushSubscription.toJSON()`: `{ "endpoint", "keys": { "p256dh", "auth" } }`. Upsert por endpoint (si era de otro usuario, pasa al actual). Solo https. 204              |
+| `DELETE /push/subscriptions` | Body `{ "endpoint" }`. Borra la suscripción solo si es del usuario. Idempotente: 204                                                                                         |
+| `POST /push/devices`         | Body `{ "token": "ExponentPushToken[...]", "platform": "android" \| "ios" }`: dispositivo mobile (Expo Push). Upsert por token (si era de otro usuario, pasa al actual). 204 |
+| `DELETE /push/devices`       | Body `{ "token" }`. Borra el dispositivo solo si es del usuario. Idempotente: 204                                                                                            |
+| `GET /push/preferences`      | `{ "enabled": true \| false }` (true por defecto)                                                                                                                            |
+| `PUT /push/preferences`      | Body `{ "enabled": false }`: no se manda ningún push. No cambia los no leídos ni los eventos de Socket.IO. Responde el valor guardado                                        |
 
 Cuándo se manda: después del commit de un `message.created` (un push por mención
 guardada en `mentions`) o de un `dm.created` (uno al destinatario, por la fila en
@@ -167,9 +169,15 @@ suscripción; 400/413 (y otros 4xx) se loguean sin reintentar; 429, 5xx y timeou
 reintentan 2 veces (1 s y 2 s) y después se loguea un warn. Nunca bloquea ni hace fallar
 el procesamiento del evento. Logs solo con ids, nunca el endpoint ni las claves.
 
-Sin `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` y `VAPID_SUBJECT` el push queda
-deshabilitado (warn al arrancar): no se manda nada, pero suscripciones y preferencias
-siguen andando. `/readyz` no depende de esto. Para generarlas:
+Dispositivos mobile (Expo Push): un envío batch por efecto a la API de Expo (lotes de
+100), con el mismo título y cuerpo y `data` solo con ids para el deep link.
+`DeviceNotRegistered` (en el ticket o en el receipt, pedido ~15 min después, en memoria)
+borra el dispositivo. Mismos reintentos que web. Ver el anexo del ADR 0003.
+
+Sin `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` y `VAPID_SUBJECT` el push web queda
+deshabilitado (warn al arrancar): no se manda nada a los navegadores, pero suscripciones,
+preferencias y el push a dispositivos mobile siguen andando. `/readyz` no depende de esto.
+Para generarlas:
 
 ```bash
 npx web-push generate-vapid-keys   # Public Key -> VAPID_PUBLIC_KEY, Private Key -> VAPID_PRIVATE_KEY
@@ -290,6 +298,7 @@ retrocede.
 | `VAPID_PUBLIC_KEY`            | no        |                       | Clave pública VAPID. Sin las tres, push deshabilitado       |
 | `VAPID_PRIVATE_KEY`           | no        |                       | Clave privada VAPID (secreto)                               |
 | `VAPID_SUBJECT`               | no        |                       | Contacto del servicio: `mailto:...` (o `https:`)            |
+| `EXPO_ACCESS_TOKEN`           | no        |                       | Access token de Expo (secreto). Solo con seguridad de push  |
 
 La configuración falla al arrancar si falta una variable requerida
 (`src/config/index.ts`). Nunca commitear `.env`; solo `.env.example`.

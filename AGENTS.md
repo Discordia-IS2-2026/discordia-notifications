@@ -15,8 +15,9 @@ src/
   docs/                    openapi.ts (contrato) y routes.ts (/openapi.json y Swagger UI en /docs)
   read-states/             API REST: controller, dtos (ack e historial), repository (SQL),
                            timeuuid.ts y unread-directs.ts (definición única de "DM sin leer")
-  push/                    Web Push: controller + dto (/push), repository (SQL), payload.ts
-                           (textos y rutas), notifier.ts (PushNotifier) y web-push-sender.ts
+  push/                    Push: controller + dtos (/push), repository (SQL), payload.ts
+                           (textos, rutas y data de Expo), notifier.ts (PushNotifier),
+                           web-push-sender.ts (navegadores) y expo-push-sender.ts (mobile)
   health/                  liveness.ts y readiness.ts (no comparten código), dependency-checks.ts
   infra/database/prisma.ts PrismaClient con @prisma/adapter-pg
   infra/rabbitmq/          connection.ts (reconexión + setups) y topology.ts (cola + DLQ)
@@ -126,8 +127,11 @@ read_all_at)`, sin joined_at. De messaging solo se consume `dm.created`: `dm.upd
     front (`docs/contracts/push-notifications.md`). Conteos con `unreadChannels` y
     `unreadDirects` (no hay otra definición de "sin leer").
   - Logs solo con ids: nunca el endpoint de la suscripción ni sus claves.
-  - Sin VAPID_* el push queda deshabilitado (`noopPushNotifier`); `/readyz` no depende de
-    eso. El ack, el ack-all y las preferencias no disparan push.
+  - Destinatarios por `kind` (`push_subscriptions`): `'web'` (web-push, `web-push-sender.ts`)
+    y `'expo'` (dispositivos mobile, `expo-push-sender.ts`, un batch por efecto). El
+    `data` de Expo lleva solo ids, sin la ruta del front.
+  - Sin VAPID_* se apaga solo el push web (`sender: null`); Expo sigue andando. `/readyz`
+    no depende de eso. El ack, el ack-all y las preferencias no disparan push.
 - Tests: `node:test` + `tsx`. Gate de cobertura del 70% (líneas, branches y funciones)
   en `npm run test:coverage`. Inyectar dependencias en lugar de usar módulos globales
   para poder testear sin infraestructura.

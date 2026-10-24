@@ -74,3 +74,28 @@ después del commit.
   "Configurar preferencias de notificación". Cuando exista, se filtra en el mismo punto
   (`listTargets` o el efecto) sin cambiar el contrato. El cliente (Service Worker,
   permiso y alta de la suscripción) es trabajo de `discordia-web`, y Expo Push de mobile.
+
+## Anexo (2026-10-24): push mobile con Expo Push (Android)
+
+- **Misma tabla, `kind = 'expo'`.** `push_subscriptions` guarda también los dispositivos
+  mobile: el `ExponentPushToken[...]` va en `endpoint` (UNIQUE: si otro usuario inicia
+  sesión en el mismo teléfono, el token pasa a él), `p256dh`/`auth` quedan NULL (un CHECK
+  los exige solo para `kind = 'web'`) y `platform` es `'android' | 'ios'`. Se descartó
+  una tabla aparte: duplicaba `listTargets`, `deleteTarget` y el filtro de `push_enabled`.
+- **API:** `POST /push/devices { token, platform }` (upsert por token) y
+  `DELETE /push/devices { token }` (solo el dueño). El gateway ya rutea `/push/*`.
+- **Envío:** `deliver` separa los destinatarios por `kind`. Los web siguen con web-push y
+  su límite de concurrencia; los dispositivos van en un solo envío batch por efecto a la
+  API de Expo (`src/push/expo-push-sender.ts`, fetch nativo, sin SDK), en lotes de 100,
+  con el mismo título y cuerpo y un `data` solo con ids (sin la `url` de la web) para el
+  deep link de la app. Las mismas reglas de antes (después del commit, preferencia,
+  conteo en 0) valen para los dos.
+- **Limpieza:** `DeviceNotRegistered` en el ticket o en el receipt borra el dispositivo.
+  Los receipts se piden una vez, ~15 min después, en memoria: si el proceso se reinicia
+  se pierden (aceptado, como el resto del push). 429, 5xx y errores de red se reintentan
+  como en web (1 s y 2 s).
+- **Configuración:** Expo no necesita claves (`EXPO_ACCESS_TOKEN` es opcional, solo si el
+  proyecto de Expo tiene activada la seguridad de push). Sin VAPID se apaga solo el push
+  web: los dispositivos siguen recibiendo.
+- **Alcance:** Android (Expo usa FCM por debajo). El back ya acepta `platform = 'ios'`;
+  la app solo registra el token en Android.
