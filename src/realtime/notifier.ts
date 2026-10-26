@@ -17,6 +17,16 @@ export const DM_ACTIVITY = 'dm.activity';
 export const DM_READ_STATE_UPDATED = 'dm_read_state.updated';
 export const SERVER_DELETED = 'server.deleted';
 export const CHANNEL_NOTIFICATION = 'channel.notification';
+export const NOTIFICATION_SETTINGS_UPDATED = 'notification_settings.updated';
+
+/** Una preferencia de notificación tal como quedó (level null y muted false = sin configurar). */
+export interface NotificationSettingChange {
+  scopeType: 'server' | 'channel';
+  scopeId: string;
+  serverId: string;
+  level: 'all' | 'mentions' | 'none' | null;
+  muted: boolean;
+}
 
 export interface ChannelActivity {
   serverId: string;
@@ -92,6 +102,8 @@ export interface RealtimeNotifier {
   allRead(userId: string, readAllAt: Date): void;
   /** unreadCount: DMs de la conversación que siguen sin leer después del ack. */
   directRead(userId: string, conversationId: string, lastReadAt: Date, unreadCount: number): void;
+  /** Una preferencia de notificación cambió: a las otras pestañas y dispositivos del usuario. */
+  settingsUpdated(userId: string, setting: NotificationSettingChange): void;
 }
 
 /** Lo único que se usa de Socket.IO: con el redis-adapter alcanza a todas las instancias. */
@@ -250,6 +262,10 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         io.to(userRoom(userId)).emit(READ_STATE_UPDATED, { readAllAt: readAllAt.toISOString() });
       }),
     directRead: emitDirectRead,
+    settingsUpdated: (userId, setting) =>
+      attempt(NOTIFICATION_SETTINGS_UPDATED, { userId, scopeId: setting.scopeId }, () => {
+        io.to(userRoom(userId)).emit(NOTIFICATION_SETTINGS_UPDATED, setting);
+      }),
   };
 };
 
@@ -259,4 +275,5 @@ export const noopNotifier: RealtimeNotifier = {
   channelRead: () => undefined,
   allRead: () => undefined,
   directRead: () => undefined,
+  settingsUpdated: () => undefined,
 };

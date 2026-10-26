@@ -80,7 +80,7 @@ test('mention.received goes to the mentioned user room with ids, createdAt and n
   ]);
 });
 
-test('channel.notification goes to the user room with ids only', () => {
+test('channel.notification goes to the user room with ids only; settings updates too', () => {
   const { io, calls } = fakeIo();
   const notifier = createRealtimeNotifier(io, spyLogger().logger);
   const userId = randomUUID();
@@ -91,6 +91,13 @@ test('channel.notification goes to the user room with ids only', () => {
   notifier.publish([
     { type: 'channel.notification', userId, serverId, channelId, messageId, authorId, createdAt },
   ]);
+  notifier.settingsUpdated(userId, {
+    scopeType: 'channel',
+    scopeId: channelId,
+    serverId,
+    level: 'all',
+    muted: false,
+  });
 
   assert.deepEqual(calls, [
     [
@@ -98,6 +105,12 @@ test('channel.notification goes to the user room with ids only', () => {
       `user:${userId}`,
       'channel.notification',
       { serverId, channelId, messageId, authorId, createdAt: '2026-09-30T12:00:00.000Z' },
+    ],
+    [
+      'emit',
+      `user:${userId}`,
+      'notification_settings.updated',
+      { scopeType: 'channel', scopeId: channelId, serverId, level: 'all', muted: false },
     ],
   ]);
 });

@@ -16,6 +16,7 @@ import {
 } from './infra/redis.js';
 import { loggerFor } from './logging/logger.js';
 import { createNotificationGate } from './notification-settings/notification-gate.js';
+import { createNotificationSettingsRepository } from './notification-settings/notification-settings.repository.js';
 import { createExpoPushSender } from './push/expo-push-sender.js';
 import { createPushNotifier } from './push/notifier.js';
 import { createPushRepository } from './push/push.repository.js';
@@ -124,6 +125,7 @@ const main = async (): Promise<void> => {
     realtime,
     history: { days: config.history.days },
     push: { repository: pushRepository, vapidPublicKey: vapid?.publicKey ?? null },
+    notificationSettings: createNotificationSettingsRepository(prisma),
   });
   io.attach(server);
 
