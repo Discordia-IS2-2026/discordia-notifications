@@ -182,3 +182,25 @@ model PushSubscription {
   @@index([userId])
   @@map("push_subscriptions")
 }
+
+/// Preferencias de notificación de un usuario para un canal o un servidor (#64 y
+/// #65, ADR 0005). scope_type 'server' | 'channel' y level 'all' | 'mentions' |
+/// 'none' | NULL (heredar), con CHECK escrito a mano en la migración. server_id está
+/// también en las filas de canal (y es igual a scope_id en las de servidor). Una
+/// fila con level NULL y muted false no se guarda: es "sin configurar". No afecta
+/// los no leídos ni el contador de menciones: solo la notificación destacada y el push.
+model NotificationSetting {
+  userId    String   @map("user_id") @db.Uuid
+  scopeType String   @map("scope_type")
+  scopeId   String   @map("scope_id") @db.Uuid
+  serverId  String   @map("server_id") @db.Uuid
+  level     String?
+  muted     Boolean  @default(false)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@id([userId, scopeType, scopeId])
+  @@index([userId, serverId])
+  @@index([serverId])
+  @@index([scopeType, scopeId])
+  @@map("notification_settings")
+}
