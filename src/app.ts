@@ -8,6 +8,8 @@ import { sendJson } from './http/json.js';
 import { requestPathname } from './http/problem-details.js';
 import { withHttpHandling } from './http/request-handler.js';
 import { loggerFor } from './logging/logger.js';
+import { NotificationSettingsController } from './notification-settings/notification-settings.controller.js';
+import type { NotificationSettingsRepository } from './notification-settings/notification-settings.repository.js';
 import { PushController } from './push/push.controller.js';
 import type { PushRepository } from './push/push.repository.js';
 import { ReadStatesController } from './read-states/read-states.controller.js';
@@ -30,6 +32,8 @@ export interface AppDependencies {
     /** null si el push está deshabilitado (sin VAPID): GET /push/vapid-public-key da 404. */
     vapidPublicKey: string | null;
   };
+  /** API de /notification-settings (ADR 0005). Sin él, esas rutas no existen (404). */
+  notificationSettings?: NotificationSettingsRepository;
 }
 
 /**
@@ -42,9 +46,13 @@ export const createApp = ({
   realtime,
   history,
   push,
+  notificationSettings,
 }: AppDependencies): http.Server => {
   const readStatesController = new ReadStatesController(readStates, realtime, history);
   const pushController = push ? new PushController(push.repository, push.vapidPublicKey) : null;
+  const settingsController = notificationSettings
+    ? new NotificationSettingsController(notificationSettings, realtime)
+    : null;
 
   return http.createServer(
     withHttpHandling(async (req, res) => {
@@ -97,6 +105,28 @@ export const createApp = ({
 
       if (pushController && /^\/push\/preferences\/?$/.test(pathname)) {
         await pushController.preferences(req, res);
+        return;
+      }
+
+      if (settingsController && /^\/notification-settings\/?$/.test(pathname)) {
+        await settingsController.list(req, res);
+        return;
+      }
+
+      if (settingsController && /^\/notification-settings\/effective\/?$/.test(pathname)) {
+        await settingsController.effective(req, res);
+        return;
+      }
+
+      const serverSettingRoute = /^\/notification-settings\/servers\/([^/]+)\/?$/.exec(pathname);
+      if (settingsController && serverSettingRoute) {
+        await settingsController.server(req, res, serverSettingRoute[1]);
+        return;
+      }
+
+      const channelSettingRoute = /^\/notification-settings\/channels\/([^/]+)\/?$/.exec(pathname);
+      if (settingsController && channelSettingRoute) {
+        await settingsController.channel(req, res, channelSettingRoute[1]);
         return;
       }
 

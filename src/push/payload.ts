@@ -5,7 +5,9 @@ export type PushEffect =
   /** Una fila nueva en `mentions` para userId. */
   | { type: 'mention'; userId: string; serverId: string; channelId: string; messageId: string }
   /** Una fila nueva en `direct_inbox` para userId (el destinatario). */
-  | { type: 'dm'; userId: string; conversationId: string; messageId: string };
+  | { type: 'dm'; userId: string; conversationId: string; messageId: string }
+  /** Mensaje nuevo (sin mención) en un canal con nivel 'all' para userId (ADR 0005). */
+  | { type: 'message'; userId: string; serverId: string; channelId: string; messageId: string };
 
 /**
  * Lo que recibe el Service Worker. Sin contenido de mensajes ni nombres: solo
@@ -33,6 +35,16 @@ export type PushPayload =
       conversationId: string;
       messageId: string;
       unreadCount: number;
+    }
+  | {
+      type: 'message';
+      title: string;
+      body: string;
+      tag: string;
+      url: string;
+      serverId: string;
+      channelId: string;
+      messageId: string;
     };
 
 /**
@@ -40,25 +52,38 @@ export type PushPayload =
  * Sin la `url` (es una ruta de la web) ni textos: el título y el cuerpo van aparte.
  */
 export type ExpoPushData =
-  | { type: 'mention'; serverId: string; channelId: string; messageId: string }
+  | { type: 'mention' | 'message'; serverId: string; channelId: string; messageId: string }
   | { type: 'dm'; conversationId: string; messageId: string };
 
 export const buildExpoPushData = (effect: PushEffect): ExpoPushData =>
-  effect.type === 'mention'
-    ? {
-        type: 'mention',
+  effect.type === 'dm'
+    ? { type: 'dm', conversationId: effect.conversationId, messageId: effect.messageId }
+    : {
+        type: effect.type,
         serverId: effect.serverId,
         channelId: effect.channelId,
         messageId: effect.messageId,
-      }
-    : { type: 'dm', conversationId: effect.conversationId, messageId: effect.messageId };
+      };
 
 /**
  * `count` es el conteo actual (después del commit): menciones sin leer del
- * canal o DMs sin leer de la conversación. Rutas: discordia-web
- * src/routes/AppRoutes.tsx.
+ * canal o DMs sin leer de la conversación (para 'message', 1 si el canal sigue sin
+ * leer). Rutas: discordia-web src/routes/AppRoutes.tsx.
  */
 export const buildPushPayload = (effect: PushEffect, count: number): PushPayload => {
+  if (effect.type === 'message') {
+    const { serverId, channelId, messageId } = effect;
+    return {
+      type: 'message',
+      title: 'Mensajes nuevos',
+      body: 'Hay mensajes nuevos en un canal',
+      tag: `channel:${channelId}`,
+      url: `/servers/${serverId}/channels/${channelId}`,
+      serverId,
+      channelId,
+      messageId,
+    };
+  }
   if (effect.type === 'mention') {
     const { serverId, channelId, messageId } = effect;
     return {

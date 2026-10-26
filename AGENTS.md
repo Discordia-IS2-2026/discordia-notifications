@@ -15,6 +15,9 @@ src/
   docs/                    openapi.ts (contrato) y routes.ts (/openapi.json y Swagger UI en /docs)
   read-states/             API REST: controller, dtos (ack e historial), repository (SQL),
                            timeuuid.ts y unread-directs.ts (definición única de "DM sin leer")
+  notification-settings/   Preferencias (#64/#65): resolve.ts (regla única), repository (SQL),
+                           controller + dto (/notification-settings), notification-gate.ts
+  visibility/              Cliente de discordia-servers (VIEW_CHANNEL) con caché y breaker
   push/                    Push: controller + dtos (/push), repository (SQL), payload.ts
                            (textos, rutas y data de Expo), notifier.ts (PushNotifier),
                            web-push-sender.ts (navegadores) y expo-push-sender.ts (mobile)
@@ -117,6 +120,15 @@ read_all_at)`, sin joined_at. De messaging solo se consume `dm.created`: `dm.upd
   - El notifier nunca tira: un fallo va a `warn` y no afecta el ack ni el HTTP.
   - Logs: solo tipo de evento e ids. Nunca el contenido de un mensaje.
   - Evento nuevo: documentarlo en `docs/contracts/socket-events.md` en el mismo cambio.
+- Preferencias de notificación (`src/notification-settings/`, ADR 0005):
+  - El nivel efectivo se define solo en `resolve.ts` (`resolveNotificationLevel`):
+    servidor silenciado es absoluto; si no, canal > servidor > default `mentions`.
+  - Solo afectan la notificación destacada y el push. Las menciones se guardan siempre y
+    `mention.received` sale siempre, con `notify`.
+  - La proyección de `message.created` lee las preferencias en una sola consulta
+    (`loadChannelSettings`) y deja los candidatos; el `NotificationGate` aplica la
+    visibilidad de servers (`src/visibility/`) DESPUÉS del commit, fail-closed. Nunca
+    llamar a servers dentro de una transacción.
 - Push (`src/push/`, ADR 0003):
   - Mismo patrón que Socket.IO: las proyecciones devuelven `push` junto a `effects` (un
     efecto por fila nueva en `mentions` o `direct_inbox`) y `createEventProcessor` lo

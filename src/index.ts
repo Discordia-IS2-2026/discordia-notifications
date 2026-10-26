@@ -15,6 +15,8 @@ import {
   initRedisClients,
 } from './infra/redis.js';
 import { loggerFor } from './logging/logger.js';
+import { createNotificationGate } from './notification-settings/notification-gate.js';
+import { createNotificationSettingsRepository } from './notification-settings/notification-settings.repository.js';
 import { createExpoPushSender } from './push/expo-push-sender.js';
 import { createPushNotifier } from './push/notifier.js';
 import { createPushRepository } from './push/push.repository.js';
@@ -24,6 +26,7 @@ import { createServerMembershipLookup } from './realtime/memberships.js';
 import { createRealtimeNotifier } from './realtime/notifier.js';
 import { createRevocationCheck } from './realtime/revocation.js';
 import { ADAPTER_KEY, createSocketServer } from './realtime/socket-server.js';
+import { createChannelVisibility, unavailableVisibility } from './visibility/channel-visibility.js';
 
 const logger = loggerFor('bootstrap');
 
@@ -69,6 +72,27 @@ const main = async (): Promise<void> => {
     logger: loggerFor('push'),
   });
 
+  // Notificaciones destacadas de mensajes de canal: preferencias + quién puede ver el
+  // canal, según servers (ADR 0005). Sin SERVERS_SERVICE_URL no se sabe, y no se
+  // notifica nada destacado (fail-closed); los no leídos y las menciones siguen igual.
+  // /readyz lo reporta (servers_url: unavailable) y el gate avisa cada bloqueo.
+  if (!config.servers.url) {
+    logger.warn('SERVERS_SERVICE_URL not configured: channel notifications disabled (fail-closed)');
+  }
+  const visibility = config.servers.url
+    ? createChannelVisibility({
+        baseUrl: config.servers.url,
+        internalToken: config.servers.internalToken,
+        logger: loggerFor('channel-visibility'),
+      })
+    : unavailableVisibility;
+  const gate = createNotificationGate({
+    visibility,
+    realtime,
+    push,
+    logger: loggerFor('notification-gate'),
+  });
+
   // Consumidores registrados antes de start(): se aplican en cada (re)conexión.
   // El prefetch (10) lo fija RabbitMQConnection sobre el channel compartido.
   const rabbitmq = new RabbitMQConnection(config.rabbitmq.url, loggerFor('rabbitmq'));
@@ -87,12 +111,18 @@ const main = async (): Promise<void> => {
       logger: loggerFor('messaging-consumer'),
       realtime,
       push,
+      gate,
     }),
   );
   await rabbitmq.start();
 
   const readiness = createReadinessProbe(
-    dependencyChecks({ prisma, rabbitmq, redis: getRedisPubClient() }),
+    dependencyChecks({
+      prisma,
+      rabbitmq,
+      redis: getRedisPubClient(),
+      serversUrl: config.servers.url,
+    }),
     loggerFor('readiness'),
   );
   const server = createApp({
@@ -101,6 +131,7 @@ const main = async (): Promise<void> => {
     realtime,
     history: { days: config.history.days },
     push: { repository: pushRepository, vapidPublicKey: vapid?.publicKey ?? null },
+    notificationSettings: createNotificationSettingsRepository(prisma),
   });
   io.attach(server);
 
@@ -131,6 +162,7 @@ const main = async (): Promise<void> => {
       await rabbitmq.close();
       // Los push en curso usan la base: antes de desconectar Prisma. Los receipts
       // de Expo pendientes se cancelan (best effort, en memoria).
+      await gate.drain();
       await push.drain();
       expoPush.close();
       await closeRedisClients();

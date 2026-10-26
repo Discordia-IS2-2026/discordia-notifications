@@ -57,6 +57,8 @@ export interface PushRepository {
   unreadMentions(userId: string, channelId: string): Promise<number>;
   /** DMs sin leer del usuario en la conversación. */
   unreadDirectMessages(userId: string, conversationId: string): Promise<number>;
+  /** Si el canal sigue sin leer para el usuario (push de 'message', nivel 'all'). */
+  channelUnread(userId: string, channelId: string): Promise<boolean>;
 }
 
 // Recorte del User-Agent guardado: solo sirve para que el usuario reconozca el dispositivo.
@@ -169,6 +171,13 @@ export const createPushRepository = (db: PushDb): PushRepository => ({
       SELECT u."mentionCount" FROM (${unreadChannels(userId, channelId)}) u
     `;
     return row?.mentionCount ?? 0;
+  },
+
+  channelUnread: async (userId, channelId) => {
+    const rows = await db.$queryRaw<Array<{ channelId: string }>>`
+      SELECT u."channelId" FROM (${unreadChannels(userId, channelId)}) u
+    `;
+    return rows.length > 0;
   },
 
   unreadDirectMessages: async (userId, conversationId) => {

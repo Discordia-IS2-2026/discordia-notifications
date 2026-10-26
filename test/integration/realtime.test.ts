@@ -311,6 +311,8 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
       messageId: message.messageId,
       authorId: author,
       createdAt: message.createdAt,
+      // Sin gate: todos ven el canal y el nivel default (mentions) notifica.
+      notify: true,
     });
     // Mismo emit por user:{id}: si a otro le llegara, ya habría llegado.
     await new Promise((resolve) => setTimeout(resolve, 300));

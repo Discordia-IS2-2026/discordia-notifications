@@ -71,6 +71,8 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
     es posterior al `occurred_at` existente.
   - Si no había fila, se inserta cerrada con `joined_at = NULL`. Así, un `added` más
     viejo que llegue después no la reabre.
+  - Si se aplicó, borra las preferencias de notificación del usuario en ese servidor
+    (`notification_settings`, ADR 0005). Uno tardío (0 filas) no las toca.
 
 ### `server.deleted`
 
@@ -83,7 +85,8 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
     tienen.
   - **Borrado permanente:** borra los `read_states` y las `mentions` de todos sus
     canales, pone en NULL `last_message_id`/`last_message_at` (messaging ya purgó esos
-    mensajes) y borra su fila de `server_suspensions`. Solo quedan las lápidas (`deleted_servers` y
+    mensajes) y borra su fila de `server_suspensions` y todas sus preferencias de
+    notificación (`notification_settings`). Solo quedan las lápidas (`deleted_servers` y
     `channels` con `deleted_at`), que hacen falta para que un evento tardío no reviva
     el servidor ni sus canales.
   - Emite `server.deleted` a `server:{serverId}` y después saca todos los sockets de
@@ -110,7 +113,8 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
   `deleted_at = COALESCE(existente, deletedAt)` y
   `server_id = COALESCE(existente, serverId)`. Si el canal no existía, queda una lápida
   sin datos de mensajes.
-- También borra los `read_states` y las `mentions` del canal y su puntero al último mensaje.
+- También borra los `read_states` y las `mentions` del canal y su puntero al último mensaje,
+  y las preferencias de notificación de ese canal (`notification_settings`, ADR 0005).
 - `channelCreatedAt` (aditivo, lo usa messaging para la purga) se descarta al parsear.
 
 ## discordia-messaging

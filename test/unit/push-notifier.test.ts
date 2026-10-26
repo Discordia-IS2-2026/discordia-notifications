@@ -69,6 +69,10 @@ const setup = ({ targets = [target()], count = 1, responses = [], options = {} }
         counted.push(['directs', user, conversation]);
         return count;
       },
+      channelUnread: async (user, channel) => {
+        counted.push(['channel', user, channel]);
+        return count > 0;
+      },
     },
     sender,
     logger,
@@ -392,6 +396,30 @@ test('the web concurrency limit does not hold back the Expo batch', async () => 
 
   releaseWeb();
   await notifier.drain();
+});
+
+test('a message push (level all) is sent only while the channel is still unread', async () => {
+  const message: PushEffect = { type: 'message', userId, serverId, channelId, messageId };
+  const { run, sent, counted } = setup({ count: 1 });
+
+  await run(message);
+
+  assert.deepEqual(counted, [['channel', userId, channelId]]);
+  assert.deepEqual(sent[0]?.payload, {
+    type: 'message',
+    title: 'Mensajes nuevos',
+    body: 'Hay mensajes nuevos en un canal',
+    tag: `channel:${channelId}`,
+    url: `/servers/${serverId}/channels/${channelId}`,
+    serverId,
+    channelId,
+    messageId,
+  });
+  assert.deepEqual(buildExpoPushData(message), { type: 'message', serverId, channelId, messageId });
+
+  const read = setup({ count: 0 });
+  await read.run(message);
+  assert.deepEqual(read.sent, []);
 });
 
 test('the noop notifier sends nothing', async () => {

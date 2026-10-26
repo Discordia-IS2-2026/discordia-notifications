@@ -54,13 +54,17 @@ export const applyMembershipAdded = async (
 /**
  * Upsert si revokedAt es más nuevo. Sin fila previa se inserta cerrada y con
  * joined_at NULL: así un added más viejo que llegue después no la reabre.
+ *
+ * Si se aplicó, borra las preferencias de notificación del usuario en ese servidor
+ * (ADR 0005): al volver a entrar arranca con el default. Un revoked tardío (0 filas)
+ * no las toca, porque el usuario pudo haber vuelto después.
  */
 export const applyMembershipRevoked = async (
   tx: Tx,
   { payload: { serverId, userId, revokedAt } }: MembershipRevokedEvent,
 ): Promise<number> => {
   await lockServer(tx, serverId);
-  return tx.$executeRaw`
+  const changed = await tx.$executeRaw`
     INSERT INTO server_memberships (user_id, server_id, joined_at, left_at, occurred_at)
     VALUES (${userId}::uuid, ${serverId}::uuid, NULL, ${revokedAt}::timestamptz, ${revokedAt}::timestamptz)
     ON CONFLICT (user_id, server_id) DO UPDATE SET
@@ -68,6 +72,12 @@ export const applyMembershipRevoked = async (
       occurred_at = EXCLUDED.occurred_at
     WHERE server_memberships.occurred_at < EXCLUDED.occurred_at
   `;
+  if (changed === 0) return 0;
+  const settings = await tx.$executeRaw`
+    DELETE FROM notification_settings
+    WHERE user_id = ${userId}::uuid AND server_id = ${serverId}::uuid
+  `;
+  return changed + settings;
 };
 
 /** Registra el borrado, cierra las membresías abiertas y marca los canales conocidos. */
@@ -100,7 +110,11 @@ export const applyServerDeleted = async (
   const suspensions = await tx.$executeRaw`
     DELETE FROM server_suspensions WHERE server_id = ${serverId}::uuid
   `;
-  return inserted + closedMemberships + deletedChannels + purged + suspensions;
+  // Ni las preferencias de notificación del servidor y sus canales (ADR 0005).
+  const settings = await tx.$executeRaw`
+    DELETE FROM notification_settings WHERE server_id = ${serverId}::uuid
+  `;
+  return inserted + closedMemberships + deletedChannels + purged + suspensions + settings;
 };
 
 /**
@@ -173,7 +187,13 @@ export const applyChannelDeleted = async (
       server_id = COALESCE(channels.server_id, EXCLUDED.server_id)
     WHERE channels.deleted_at IS NULL OR channels.server_id IS NULL
   `;
-  return tombstone + (await purgeChannelReadData(tx, Prisma.sql`SELECT ${channelId}::uuid`));
+  const settings = await tx.$executeRaw`
+    DELETE FROM notification_settings
+    WHERE scope_type = 'channel' AND scope_id = ${channelId}::uuid
+  `;
+  return (
+    tombstone + settings + (await purgeChannelReadData(tx, Prisma.sql`SELECT ${channelId}::uuid`))
+  );
 };
 
 /** Fila de channels tal como quedó después del upsert de message.created. */
