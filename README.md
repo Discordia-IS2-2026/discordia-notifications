@@ -183,6 +183,30 @@ Para generarlas:
 npx web-push generate-vapid-keys   # Public Key -> VAPID_PUBLIC_KEY, Private Key -> VAPID_PRIVATE_KEY
 ```
 
+## API REST: preferencias de notificación
+
+Silenciar (#64) y nivel por canal o servidor (#65). Decisiones en
+[ADR 0005](docs/adr/ADR-0005-notification-settings.md). Misma identidad y errores que el
+resto. Solo cambian la notificación destacada y el push: los no leídos y el contador de
+menciones siguen igual.
+
+| Endpoint                                                  | Qué hace                                                                                                         |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `GET /notification-settings`                              | `{ servers: [{ serverId, level, muted }], channels: [{ serverId, channelId, level, muted }] }`, solo las propias |
+| `GET /notification-settings/effective?serverId&channelId` | `{ serverId, channelId, level, muted, source }`: nivel efectivo y de dónde sale                                  |
+| `PUT /notification-settings/servers/{serverId}`           | Body `{ "level": "all" \| "mentions" \| "none" \| null, "muted": bool }`. Miembro activo. 200                    |
+| `DELETE /notification-settings/servers/{serverId}`        | Vuelve al default. 204                                                                                           |
+| `PUT /notification-settings/channels/{channelId}`         | Body `{ "serverId", "level", "muted" }`. Miembro activo; el canal, si es conocido, de ese servidor. 200          |
+| `DELETE /notification-settings/channels/{channelId}`      | Vuelve a heredar del servidor. 204                                                                               |
+
+Regla: servidor silenciado → nada (absoluto); si no, canal silenciado → nada; si no, el
+nivel del canal, el del servidor o `mentions` (default). `all` avisa cada mensaje
+(`channel.notification` + push), `mentions` solo menciones (`@everyone` y roles incluidos)
+y `none` nada. Antes de avisar se pregunta a discordia-servers quién puede ver el canal
+(caché de 45 s, reintentos y circuit breaker); si no responde, no se avisa (fail-closed).
+`level: null` y `muted: false` borra la preferencia. Cada cambio emite
+`notification_settings.updated` a los sockets del usuario.
+
 ## Socket.IO
 
 - Path: `/notifications/socket.io` (distinto del de messaging, que usa `/socket.io`).
@@ -299,6 +323,11 @@ retrocede.
 | `VAPID_PRIVATE_KEY`           | no        |                       | Clave privada VAPID (secreto)                               |
 | `VAPID_SUBJECT`               | no        |                       | Contacto del servicio: `mailto:...` (o `https:`)            |
 | `EXPO_ACCESS_TOKEN`           | no        |                       | Access token de Expo (secreto). Solo con seguridad de push  |
+| `SERVERS_SERVICE_URL`         | no\*      |                       | discordia-servers (visibilidad de canales, ADR 0005)        |
+| `INTERNAL_SERVICE_TOKEN`      | no        |                       | Token entre servicios (`x-internal-token`) hacia servers    |
+
+\* Sin `SERVERS_SERVICE_URL` el servicio arranca, pero no manda notificaciones destacadas
+ni push de mensajes de canal (fail-closed). En el compose común va `http://servers:4020`.
 
 La configuración falla al arrancar si falta una variable requerida
 (`src/config/index.ts`). Nunca commitear `.env`; solo `.env.example`.

@@ -376,6 +376,10 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
   assert.equal(spec.openapi, '3.0.3');
   assert.deepEqual(Object.keys(spec.paths).sort(), [
     '/livez',
+    '/notification-settings',
+    '/notification-settings/channels/{channelId}',
+    '/notification-settings/effective',
+    '/notification-settings/servers/{serverId}',
     '/push/devices',
     '/push/preferences',
     '/push/subscriptions',
@@ -402,6 +406,10 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
     ['/push/subscriptions', 'post'],
     ['/push/subscriptions', 'delete'],
     ['/push/devices', 'post'],
+    ['/notification-settings', 'get'],
+    ['/notification-settings/effective', 'get'],
+    ['/notification-settings/servers/{serverId}', 'put'],
+    ['/notification-settings/channels/{channelId}', 'put'],
     ['/push/devices', 'delete'],
     ['/push/preferences', 'get'],
     ['/push/preferences', 'put'],

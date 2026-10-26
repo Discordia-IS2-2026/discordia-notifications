@@ -7,10 +7,17 @@ cliente en el evento `push` (`event.data.json()`). Decisiones en
 
 ## Cuándo se manda
 
-| Origen                           | A quién                                                     | Tipo      |
-| -------------------------------- | ----------------------------------------------------------- | --------- |
-| `message.created` con `mentions` | Cada usuario con una fila nueva en `mentions` (no el autor) | `mention` |
-| `dm.created`                     | El destinatario, si se guardó su fila en `direct_inbox`     | `dm`      |
+| Origen                           | A quién                                                      | Tipo      |
+| -------------------------------- | ------------------------------------------------------------ | --------- |
+| `message.created` con `mentions` | Cada usuario con una fila nueva en `mentions` (no el autor)  | `mention` |
+| `message.created` (nivel `all`)  | Cada miembro con nivel efectivo `all` que no esté mencionado | `message` |
+| `dm.created`                     | El destinatario, si se guardó su fila en `direct_inbox`      | `dm`      |
+
+- **Mensajes de canal (`mention` y `message`):** solo si el nivel efectivo del usuario lo
+  permite (silenciado o `none`: nada; `mentions`: solo menciones; `all`: todo) y si puede
+  ver el canal según discordia-servers (si no se sabe, no se manda: fail-closed). Ver
+  [ADR 0005](../adr/ADR-0005-notification-settings.md). Los DMs no tienen preferencias por
+  conversación: solo `push_enabled`.
 
 - Después del commit y solo si el evento se aplicó: un duplicado, un DM repetido o una
   mención en un canal borrado no mandan nada.
@@ -63,6 +70,25 @@ ids son UUID en minúsculas tal como llegaron en el evento.
 
 - `body` con `unreadCount = 1`: `"Tenés 1 mensaje directo sin leer"`.
 - `unreadCount`: DMs sin leer de esa conversación al momento del envío.
+
+### `message`
+
+```json
+{
+  "type": "message",
+  "title": "Mensajes nuevos",
+  "body": "Hay mensajes nuevos en un canal",
+  "tag": "channel:<channelId>",
+  "url": "/servers/<serverId>/channels/<channelId>",
+  "serverId": "uuid",
+  "channelId": "uuid",
+  "messageId": "timeuuid"
+}
+```
+
+- Se manda solo si el canal sigue sin leer. El `data` de Expo es
+  `{ "type": "message", "serverId", "channelId", "messageId" }` (la app lo abre como una
+  mención).
 
 ### Campos comunes
 

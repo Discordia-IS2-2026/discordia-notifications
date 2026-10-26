@@ -92,7 +92,14 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
 - **Qué es:** el **aviso** de la notificación destacada. El resaltado del mensaje en el
   canal ya lo resuelve el cliente con el evento `message.created` de
   `discordia-messaging` (que lleva `mentions`); este evento solo avisa "te mencionaron".
-- **Datos:** ids y el `createdAt` del mensaje (no el momento del aviso), nunca contenido.
+- **Datos:** ids, el `createdAt` del mensaje (no el momento del aviso) y `notify`,
+  nunca contenido.
+- **`notify`** ([ADR 0005](../adr/ADR-0005-notification-settings.md)): si se muestra como
+  notificación destacada (toast, banner). Es `false` si el canal o el servidor están
+  silenciados, si el nivel efectivo es `none`, si el usuario no puede ver el canal
+  (`VIEW_CHANNEL`) o si no se pudo saber (servers caído, fail-closed). El evento se emite
+  **igual**: alimenta el contador de menciones. El cliente no muestra el aviso con
+  `notify: false`. Un cliente viejo que no conoce el campo lo trata como `true`.
 
 ```json
 {
@@ -100,7 +107,8 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
   "channelId": "uuid",
   "messageId": "timeuuid",
   "authorId": "uuid",
-  "createdAt": "2026-09-30T12:00:00.000Z"
+  "createdAt": "2026-09-30T12:00:00.000Z",
+  "notify": true
 }
 ```
 
@@ -112,6 +120,43 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
   desconectados. Lo que se perdió se recupera al (re)conectar con `GET /read-states`,
   que trae el `mentionCount` de cada canal (ver
   [ADR 0001](../adr/ADR-0001-menciones-persistidas.md)).
+
+### `channel.notification`
+
+- **Room:** `user:{userId}`.
+- **Cuándo:** después del commit de un `message.created` que avanzó un canal vivo, a cada
+  miembro con nivel efectivo `all` en ese canal que lo puede ver, salvo el autor y salvo
+  quien ya recibe un `mention.received` por el mismo mensaje (una sola notificación).
+- **Qué es:** el aviso destacado de "mensaje nuevo" del nivel `all` (#65). No va al
+  historial del centro de notificaciones ni cambia los no leídos (eso es `channel.activity`).
+- **Datos:** solo ids y el `createdAt` del mensaje.
+
+```json
+{
+  "serverId": "uuid",
+  "channelId": "uuid",
+  "messageId": "timeuuid",
+  "authorId": "uuid",
+  "createdAt": "2026-09-30T12:00:00.000Z"
+}
+```
+
+### `notification_settings.updated`
+
+- **Room:** `user:{userId}`: las otras pestañas y dispositivos del usuario.
+- **Cuándo:** después de un `PUT` o `DELETE` en `/notification-settings/…`.
+- **Datos:** la preferencia tal como quedó. `level: null` y `muted: false` es "sin
+  configurar" (se borró: hereda).
+
+```json
+{
+  "scopeType": "channel",
+  "scopeId": "uuid",
+  "serverId": "uuid",
+  "level": "all",
+  "muted": false
+}
+```
 
 ### `read_state.updated`
 
