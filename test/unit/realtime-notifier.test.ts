@@ -35,7 +35,7 @@ test('channel.activity goes to the server room, without message content', () => 
   ]);
 });
 
-test('mention.received goes to the mentioned user room with ids and createdAt only', () => {
+test('mention.received goes to the mentioned user room with ids, createdAt and notify only', () => {
   const { io, calls } = fakeIo();
   const { logger } = spyLogger();
   const mentionedId = randomUUID();
@@ -52,14 +52,51 @@ test('mention.received goes to the mentioned user room with ids and createdAt on
       messageId,
       authorId,
       createdAt,
+      notify: true,
     },
+    // Silenciado: se emite igual (cuenta para el badge), con notify: false.
+    {
+      type: 'mention.received',
+      userId: mentionedId,
+      serverId,
+      channelId,
+      messageId,
+      authorId,
+      createdAt,
+      notify: false,
+    },
+  ]);
+
+  const payload = {
+    serverId,
+    channelId,
+    messageId,
+    authorId,
+    createdAt: '2026-09-30T12:00:00.000Z',
+  };
+  assert.deepEqual(calls, [
+    ['emit', `user:${mentionedId}`, 'mention.received', { ...payload, notify: true }],
+    ['emit', `user:${mentionedId}`, 'mention.received', { ...payload, notify: false }],
+  ]);
+});
+
+test('channel.notification goes to the user room with ids only', () => {
+  const { io, calls } = fakeIo();
+  const notifier = createRealtimeNotifier(io, spyLogger().logger);
+  const userId = randomUUID();
+  const authorId = randomUUID();
+  const messageId = '6c3a1b40-9e7a-11f0-8de9-0242ac120002';
+  const createdAt = new Date('2026-09-30T12:00:00.000Z');
+
+  notifier.publish([
+    { type: 'channel.notification', userId, serverId, channelId, messageId, authorId, createdAt },
   ]);
 
   assert.deepEqual(calls, [
     [
       'emit',
-      `user:${mentionedId}`,
-      'mention.received',
+      `user:${userId}`,
+      'channel.notification',
       { serverId, channelId, messageId, authorId, createdAt: '2026-09-30T12:00:00.000Z' },
     ],
   ]);
