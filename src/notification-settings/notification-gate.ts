@@ -82,20 +82,59 @@ export interface NotificationGateOptions {
   realtime: RealtimeNotifier;
   push: PushNotifier;
   logger: Logger;
+  /** Como mucho un warn de notificaciones bloqueadas por canal en este intervalo. */
+  blockedLogIntervalMs?: number;
+  now?: () => number;
 }
+
+/** Por defecto, un warn por canal por minuto. */
+export const DEFAULT_BLOCKED_LOG_INTERVAL_MS = 60_000;
+/** Canales recordados para el límite de logs; pasado esto se olvidan los vencidos. */
+const MAX_TRACKED_CHANNELS = 1000;
 
 /**
  * Gate real: pregunta a servers quién ve el canal (solo por los candidatos que sus
- * preferencias dejan notificar) y publica. Si no se sabe (servers caído): nadie
- * recibe destacada ni push, pero los mention.received salen igual (notify: false).
+ * preferencias dejan notificar) y publica. Si no se sabe (sin SERVERS_SERVICE_URL,
+ * servers caído o circuito abierto): nadie recibe destacada ni push, pero los
+ * mention.received salen igual (notify: false), y se avisa con un warn limitado por
+ * canal para que no pase en silencio sin inundar los logs.
  */
 export const createNotificationGate = ({
   visibility,
   realtime,
   push,
   logger,
+  blockedLogIntervalMs = DEFAULT_BLOCKED_LOG_INTERVAL_MS,
+  now = Date.now,
 }: NotificationGateOptions): NotificationGate => {
   const inFlight = new Set<Promise<void>>();
+  /** Por canal: cuándo se logueó por última vez y cuántos bloqueos se callaron desde entonces. */
+  const blockedLogs = new Map<string, { loggedAt: number; suppressed: number }>();
+
+  const reportBlocked = (pending: PendingNotifications, blockedUsers: number) => {
+    const current = now();
+    const previous = blockedLogs.get(pending.channelId);
+    if (previous && current - previous.loggedAt < blockedLogIntervalMs) {
+      previous.suppressed += 1;
+      return;
+    }
+    if (blockedLogs.size >= MAX_TRACKED_CHANNELS) {
+      for (const [channelId, entry] of blockedLogs) {
+        if (current - entry.loggedAt >= blockedLogIntervalMs) blockedLogs.delete(channelId);
+      }
+    }
+    blockedLogs.set(pending.channelId, { loggedAt: current, suppressed: 0 });
+    logger.warn(
+      {
+        serverId: pending.serverId,
+        channelId: pending.channelId,
+        messageId: pending.messageId,
+        blockedUsers,
+        suppressedSinceLastLog: previous?.suppressed ?? 0,
+      },
+      'notification blocked: channel visibility unknown (fail-closed)',
+    );
+  };
 
   const decide = async (pending: PendingNotifications): Promise<void> => {
     const toCheck = pending.candidates.filter((c) => c.allowed).map((c) => c.userId);
@@ -103,6 +142,7 @@ export const createNotificationGate = ({
     if (toCheck.length > 0) {
       const result = await visibility.visibleUsers(pending.channelId, toCheck);
       if (result) visible = result;
+      else reportBlocked(pending, toCheck.length);
     }
     const { effects, push: pushEffects } = notificationEffects(pending, visible);
     if (effects.length > 0) realtime.publish(effects);

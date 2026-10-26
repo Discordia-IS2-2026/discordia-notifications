@@ -58,6 +58,11 @@ scope_type, scope_id)`. `server_id` también en las filas de canal: autorizació
    - **Fail-closed:** si no se sabe (servers caído, circuito abierto, sin
      `SERVERS_SERVICE_URL`), no se notifica a nadie. Los no leídos y el contador de
      menciones se proyectan igual (`mention.received` sale con `notify: false`).
+   - **Que no pase en silencio:** cada notificación bloqueada por visibilidad
+     indeterminada deja un warn solo con ids, como mucho uno por canal por minuto y con
+     la cuenta de los que se callaron:
+     `notification blocked: channel visibility unknown (fail-closed)`. Y sin
+     `SERVERS_SERVICE_URL`, `/readyz` responde no-ready (`servers_url: unavailable`).
 6. **Limpieza:** `channel.deleted` borra las preferencias del canal, `server.deleted` las
    del servidor, y `membership.revoked` (si se aplicó) las del usuario en ese servidor.
 7. **API** `/notification-settings` (OpenAPI, tag `Notification settings`), con la ruta
@@ -82,7 +87,10 @@ scope_type, scope_id)`. `server_id` también en las filas de canal: autorizació
 
 - Migración nueva (`notification_settings`, con CHECKs a mano) y la variable
   `SERVERS_SERVICE_URL` (sin ella, no hay notificaciones destacadas de canales).
-- Primera dependencia sincrónica del servicio; `/readyz` no depende de servers.
+- Primera dependencia sincrónica del servicio. `/readyz` exige que
+  `SERVERS_SERVICE_URL` esté configurada (un despliegue sin ella queda no-ready y se ve
+  en el healthcheck), pero no que servers responda: si servers se cae, notifications
+  sigue en servicio y el fail-closed lo cubre.
 - `mention.received` llega un poco más tarde que `channel.activity` (espera la
   visibilidad); a lo sumo el timeout con reintentos.
 - Un cliente viejo, sin el filtro de `notify`, sigue mostrando el toast de menciones

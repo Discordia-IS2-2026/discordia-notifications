@@ -237,6 +237,79 @@ test('fail-closed: if servers is unavailable nobody is notified, but mentions st
   assert.deepEqual(push, []);
 });
 
+test('a notification blocked by unknown visibility is warned with ids only, at most once per channel per interval', async () => {
+  let clock = 0;
+  const { entries, logger } = spyLogger();
+  const { realtime, pushNotifier } = recorders();
+  const gate = createNotificationGate({
+    visibility: { visibleUsers: async () => null },
+    realtime,
+    push: pushNotifier,
+    logger,
+    blockedLogIntervalMs: 60_000,
+    now: () => clock,
+  });
+  const blocked = () => entries.filter(([, , msg]) => msg?.includes('notification blocked'));
+  const otherChannel = randomUUID();
+
+  gate.publish(pending([{ userId: mentioned, mention: true, allowed: true }]));
+  await gate.drain();
+  assert.equal(blocked().length, 1);
+  const [level, fields, msg] = blocked()[0]!;
+  assert.equal(level, 'warn');
+  assert.equal(msg, 'notification blocked: channel visibility unknown (fail-closed)');
+  assert.deepEqual(fields, {
+    serverId,
+    channelId,
+    messageId,
+    blockedUsers: 1,
+    suppressedSinceLastLog: 0,
+  });
+
+  // Mismo canal dentro del intervalo: se calla y se cuenta.
+  clock = 30_000;
+  gate.publish(pending([{ userId: mentioned, mention: true, allowed: true }]));
+  gate.publish(pending([{ userId: allLevel, mention: false, allowed: true }]));
+  await gate.drain();
+  assert.equal(blocked().length, 1);
+
+  // Otro canal: su propio límite.
+  gate.publish({
+    ...pending([{ userId: mentioned, mention: true, allowed: true }]),
+    channelId: otherChannel,
+  });
+  await gate.drain();
+  assert.equal(blocked().length, 2);
+
+  // Pasado el intervalo vuelve a avisar, con lo que se calló.
+  clock = 60_001;
+  gate.publish(pending([{ userId: mentioned, mention: true, allowed: true }]));
+  await gate.drain();
+  assert.equal(blocked().length, 3);
+  assert.equal(blocked()[2]![1].suppressedSinceLastLog, 2);
+});
+
+test('nothing is warned when visibility is known or nobody was going to be notified', async () => {
+  const { entries, logger } = spyLogger();
+  const { realtime, pushNotifier } = recorders();
+  let answer: Set<string> | null = new Set();
+  const gate = createNotificationGate({
+    visibility: { visibleUsers: async () => answer },
+    realtime,
+    push: pushNotifier,
+    logger,
+  });
+
+  // Se sabe (aunque no lo vea nadie): no es un bloqueo.
+  gate.publish(pending([{ userId: hidden, mention: true, allowed: true }]));
+  // Nadie habilitado por sus preferencias: ni se pregunta a servers.
+  answer = null;
+  gate.publish(pending([{ userId: mutedMention, mention: true, allowed: false }]));
+  await gate.drain();
+
+  assert.deepEqual(entries, []);
+});
+
 test('the gate never throws and does nothing without candidates', async () => {
   const { entries, logger } = spyLogger();
   const visibility: ChannelVisibility = {

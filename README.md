@@ -80,7 +80,8 @@ curl -i http://localhost:4040/readyz   # 200 {"status":"ready","checks":{...}}
 ```
 
 `/readyz` responde `503 {"status":"not ready","checks":{"redis":"unavailable",...}}`
-indicando qué dependencia falla. `/livez` nunca consulta dependencias.
+indicando qué dependencia falla. `servers_url` no llama a servers: solo exige que
+`SERVERS_SERVICE_URL` esté configurada (ADR 0005). `/livez` nunca consulta dependencias.
 
 ## API REST: read-states
 
@@ -327,7 +328,9 @@ retrocede.
 | `INTERNAL_SERVICE_TOKEN`      | no        |                       | Token entre servicios (`x-internal-token`) hacia servers    |
 
 \* Sin `SERVERS_SERVICE_URL` el servicio arranca, pero no manda notificaciones destacadas
-ni push de mensajes de canal (fail-closed). En el compose común va `http://servers:4020`.
+ni push de mensajes de canal (fail-closed), `/readyz` responde no-ready
+(`servers_url: unavailable`) y cada notificación bloqueada deja un warn (uno por canal
+por minuto). En los compose de discordia-infra va `http://servers:4020`.
 
 La configuración falla al arrancar si falta una variable requerida
 (`src/config/index.ts`). Nunca commitear `.env`; solo `.env.example`.

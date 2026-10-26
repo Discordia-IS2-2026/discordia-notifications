@@ -75,6 +75,7 @@ const main = async (): Promise<void> => {
   // Notificaciones destacadas de mensajes de canal: preferencias + quién puede ver el
   // canal, según servers (ADR 0005). Sin SERVERS_SERVICE_URL no se sabe, y no se
   // notifica nada destacado (fail-closed); los no leídos y las menciones siguen igual.
+  // /readyz lo reporta (servers_url: unavailable) y el gate avisa cada bloqueo.
   if (!config.servers.url) {
     logger.warn('SERVERS_SERVICE_URL not configured: channel notifications disabled (fail-closed)');
   }
@@ -116,7 +117,12 @@ const main = async (): Promise<void> => {
   await rabbitmq.start();
 
   const readiness = createReadinessProbe(
-    dependencyChecks({ prisma, rabbitmq, redis: getRedisPubClient() }),
+    dependencyChecks({
+      prisma,
+      rabbitmq,
+      redis: getRedisPubClient(),
+      serversUrl: config.servers.url,
+    }),
     loggerFor('readiness'),
   );
   const server = createApp({
