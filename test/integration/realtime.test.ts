@@ -180,6 +180,7 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
     await prisma.userSetting.deleteMany({ where: { userId: { in: created.users } } });
     await prisma.serverMembership.deleteMany({ where: { serverId: { in: created.servers } } });
     await prisma.deletedServer.deleteMany({ where: { serverId: { in: created.servers } } });
+    await prisma.serverUpdate.deleteMany({ where: { serverId: { in: created.servers } } });
     await prisma.processedEvent.deleteMany({ where: { eventId: { in: created.events } } });
     await disconnectPrisma();
   });
@@ -279,6 +280,73 @@ test('Socket.IO events against real PostgreSQL, RabbitMQ and Redis', async (t) =
     // Mismo emit: si el no miembro estuviera en la room ya lo habría recibido.
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.deepEqual(leaked, []);
+  });
+
+  await t.test('server.updated reaches only that server room, once and in order', async () => {
+    const serverId = track('servers');
+    const otherServerId = track('servers');
+    const [owner, member, otherMember, loner] = [1, 2, 3, 4].map(() => track('users'));
+    await joinBeforeConnecting(serverId, owner);
+    await joinBeforeConnecting(serverId, member);
+    await joinBeforeConnecting(otherServerId, otherMember);
+
+    const ownerSocket = await connectAs(owner);
+    const memberSocket = await connectAs(member);
+    const leaks = [await connectAs(otherMember), await connectAs(loner)].map((client) =>
+      record(client, 'server.updated'),
+    );
+    const received = record(memberSocket, 'server.updated');
+
+    const serverUpdated = (updatedAt: Date, name: string, eventId = randomUUID()) => {
+      const payload = {
+        serverId,
+        name,
+        iconUrl: 'https://media.test/discordia-media/server_icon/a.png',
+        bannerUrl: null,
+        changedFields: ['name'],
+        updatedBy: owner,
+        updatedAt: updatedAt.toISOString(),
+      };
+      publish(serversExchange, 'server.updated', {
+        ...payload,
+        eventId,
+        type: 'server.updated',
+        occurredAt: payload.updatedAt,
+        payload,
+      });
+      return eventId;
+    };
+    const expected = (name: string, updatedAt: Date) => ({
+      serverId,
+      name,
+      iconUrl: 'https://media.test/discordia-media/server_icon/a.png',
+      bannerUrl: null,
+      updatedAt: updatedAt.toISOString(),
+    });
+
+    const ownerUpdate = nextEvent<Record<string, unknown>>(ownerSocket, 'server.updated');
+    const eventId = serverUpdated(at(10), 'Renamed');
+    assert.deepEqual(await ownerUpdate, expected('Renamed', at(10)));
+    await waitFor(async () => received.length === 1);
+    assert.deepEqual(received, [expected('Renamed', at(10))]);
+
+    // Reentrega del mismo eventId y un evento más viejo que llega tarde: ninguno se reemite.
+    serverUpdated(at(10), 'Renamed', eventId);
+    serverUpdated(at(5), 'Stale name');
+    // Uno más nuevo sí, y llega detrás de los anteriores (misma cola): si alguno se
+    // hubiera reemitido, estaría antes en `received`.
+    serverUpdated(at(11), 'Newest');
+    await waitFor(async () => received.length >= 2);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(received, [expected('Renamed', at(10)), expected('Newest', at(11))]);
+    assert.deepEqual(
+      leaks.map((events) => events.length),
+      [0, 0],
+    );
+    assert.deepEqual(
+      (await prisma.serverUpdate.findUniqueOrThrow({ where: { serverId } })).updatedAt,
+      at(11),
+    );
   });
 
   await t.test('only the mentioned user receives mention.received, with createdAt', async () => {

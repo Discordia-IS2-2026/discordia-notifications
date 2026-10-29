@@ -50,6 +50,18 @@ export const serverReactivatedSchema = serversEnvelope(
   z.object({ serverId: id, reactivatedAt: timestamp }),
 );
 
+// changedFields y updatedBy se descartan: el aviso lleva el estado vigente completo.
+export const serverUpdatedSchema = serversEnvelope(
+  'server.updated',
+  z.object({
+    serverId: id,
+    name: z.string().min(1),
+    iconUrl: z.string().min(1).nullable(),
+    bannerUrl: z.string().min(1).nullable(),
+    updatedAt: timestamp,
+  }),
+);
+
 export const channelDeletedSchema = serversEnvelope(
   'channel.deleted',
   z.object({ serverId: id, channelId: id, deletedAt: timestamp }),
@@ -100,6 +112,7 @@ export type ServerDeletedEvent = z.infer<typeof serverDeletedSchema>;
 export type ChannelDeletedEvent = z.infer<typeof channelDeletedSchema>;
 export type ServerSuspendedEvent = z.infer<typeof serverSuspendedSchema>;
 export type ServerReactivatedEvent = z.infer<typeof serverReactivatedSchema>;
+export type ServerUpdatedEvent = z.infer<typeof serverUpdatedSchema>;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
 export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
 
@@ -112,6 +125,7 @@ export type ServersEvent =
   | ServerDeletedEvent
   | ChannelDeletedEvent
   | ServerSuspendedEvent
-  | ServerReactivatedEvent;
+  | ServerReactivatedEvent
+  | ServerUpdatedEvent;
 
 export type ConsumedEvent = ServersEvent | MessagingEvent;

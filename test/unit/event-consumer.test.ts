@@ -329,6 +329,7 @@ test('servers and messaging consumers bind their own queues to the expected rout
       'channel.deleted',
       'server.suspended',
       'server.reactivated',
+      'server.updated',
     ],
   );
   // Solo dm.created de los DMs: dm.updated, dm.deleted y dm.reaction.* traen content.

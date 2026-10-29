@@ -54,6 +54,17 @@ model ServerSuspension {
   @@map("server_suspensions")
 }
 
+/// Última edición aplicada de la configuración de cada servidor (server.updated).
+/// Solo guarda el orden, no el nombre ni las imágenes: updated_at es el
+/// Server.updatedAt del último evento reemitido, así uno más viejo que llega tarde
+/// no se reemite y no hace retroceder a los clientes.
+model ServerUpdate {
+  serverId  String   @id @map("server_id") @db.Uuid
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(6)
+
+  @@map("server_updates")
+}
+
 /// Última actividad por canal (message.created) y lápidas de canales borrados.
 model Channel {
   channelId     String    @id @map("channel_id") @db.Uuid

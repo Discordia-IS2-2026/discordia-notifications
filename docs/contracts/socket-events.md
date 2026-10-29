@@ -42,6 +42,7 @@ Errores de handshake (`connect_error`, `error.message`):
   - `server.deleted`: se emite `server.deleted` a `server:{serverId}` y después todos
     los sockets salen de esa room.
   - `server.suspended` / `server.reactivated`: los sockets **siguen** en la room.
+  - `server.updated`: se emite `server.updated` a `server:{serverId}`; no mueve rooms.
 - **Varias instancias:** las rooms y los emits pasan por el redis-adapter (key
   `discordia-notifications`), así que alcanzan a los sockets de todas las instancias.
 
@@ -248,6 +249,31 @@ una conversación como canal.
 
 ```json
 { "serverId": "uuid" }
+```
+
+### `server.updated`
+
+- **Room:** `server:{serverId}`, así que llega a todos los miembros conectados del
+  servidor (aunque no lo tengan abierto) y a nadie más.
+- **Cuándo:** después del commit de un `server.updated` de discordia-servers (SCRUM-53:
+  el owner o un administrador editó nombre, ícono o banner) que se aplicó: no si el
+  `eventId` ya estaba procesado, ni si su `updatedAt` no es posterior al último
+  reemitido para ese servidor, ni si el servidor ya se borró.
+- **Uso:** el cliente reemplaza `name`, `iconUrl` y `bannerUrl` del servidor en su lista
+  (rail, encabezado, banner) sin pedir `GET /servers/me`. Trae el estado vigente
+  completo, no solo lo que cambió. `null` en `iconUrl` o `bannerUrl` significa sin
+  imagen. Conviene ignorarlo si `updatedAt` no es posterior al que ya tiene (por ejemplo,
+  si `GET /servers/me` ya trajo uno más nuevo). Si el socket estaba caído, el cambio se
+  ve en el próximo `GET /servers/me`.
+
+```json
+{
+  "serverId": "uuid",
+  "name": "Nuevo nombre",
+  "iconUrl": "https://discordia-api.duckdns.org/discordia-media/server_icon/uuid.png",
+  "bannerUrl": null,
+  "updatedAt": "2026-10-29T15:00:00.000Z"
+}
 ```
 
 ### `server.deleted`

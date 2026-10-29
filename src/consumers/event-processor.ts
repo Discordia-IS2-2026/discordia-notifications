@@ -14,6 +14,7 @@ import {
   applyServerDeleted,
   applyServerReactivated,
   applyServerSuspended,
+  applyServerUpdated,
   isLiveChannel,
 } from '../projections/projections.js';
 import type { Tx } from '../projections/projections.js';
@@ -148,6 +149,17 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
         serverId: event.payload.serverId,
         suspended: false,
       });
+    case 'server.updated': {
+      const { serverId, name, iconUrl, bannerUrl, updatedAt } = event.payload;
+      return membershipEffects(await applyServerUpdated(tx, event), {
+        type: 'server.updated',
+        serverId,
+        name,
+        iconUrl,
+        bannerUrl,
+        updatedAt,
+      });
+    }
   }
 };
 

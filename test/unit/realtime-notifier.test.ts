@@ -269,6 +269,42 @@ test('server suspension changes go to the server room and keep the sockets in it
   ]);
 });
 
+test('server.updated goes only to that server room, with the snapshot and no room changes', () => {
+  const { io, calls } = fakeIo();
+  const { logger, entries } = spyLogger();
+  const updatedAt = new Date('2026-10-29T15:00:00.000Z');
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'server.updated',
+      serverId,
+      name: 'Renamed',
+      iconUrl: null,
+      bannerUrl: 'https://media.test/discordia-media/server_banner/b.webp',
+      updatedAt,
+    },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `server:${serverId}`,
+      'server.updated',
+      {
+        serverId,
+        name: 'Renamed',
+        iconUrl: null,
+        bannerUrl: 'https://media.test/discordia-media/server_banner/b.webp',
+        updatedAt: updatedAt.toISOString(),
+      },
+    ],
+  ]);
+  // Solo tipo de evento e ids en los logs: ni el nombre ni las URLs.
+  assert.deepEqual(entries, [
+    ['debug', { event: 'server.updated', serverId }, 'realtime event sent'],
+  ]);
+});
+
 test('dm.activity goes only to the recipient room, with ids and createdAt', () => {
   const { io, calls } = fakeIo();
   const conversationId = randomUUID();
