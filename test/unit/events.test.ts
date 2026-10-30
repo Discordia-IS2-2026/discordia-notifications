@@ -60,6 +60,16 @@ const validServersEvents = {
     reactivatedBy: userId,
     reactivatedAt: '2026-10-16T13:00:00.000Z',
   },
+  // Mismo payload que publica discordia-servers (SCRUM-53).
+  'server.updated': {
+    serverId,
+    name: 'Renamed',
+    iconUrl: 'https://discordia-api.duckdns.org/discordia-media/server_icon/a.png',
+    bannerUrl: null,
+    changedFields: ['name', 'iconUrl'],
+    updatedBy: userId,
+    updatedAt: '2026-10-29T15:00:00.000Z',
+  },
 } as const;
 
 for (const [type, payload] of Object.entries(validServersEvents)) {
@@ -316,6 +326,40 @@ test('server.suspended never keeps the staff reason nor the channel list', () =>
     serverId,
     suspendedAt: new Date('2026-10-16T12:00:00.000Z'),
   });
+});
+
+test('server.updated keeps the current snapshot and drops changedFields and updatedBy', () => {
+  const result = parseServersEvent(
+    'server.updated',
+    json(serversMessage('server.updated', validServersEvents['server.updated'])),
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event.payload, {
+    serverId,
+    name: 'Renamed',
+    iconUrl: 'https://discordia-api.duckdns.org/discordia-media/server_icon/a.png',
+    bannerUrl: null,
+    updatedAt: new Date('2026-10-29T15:00:00.000Z'),
+  });
+});
+
+test('server.updated without a valid snapshot goes to the DLQ path', () => {
+  const valid = validServersEvents['server.updated'];
+  for (const [payload, path] of [
+    [{ ...valid, name: '' }, /payload\.name/],
+    [{ ...valid, iconUrl: undefined }, /payload\.iconUrl/],
+    [{ ...valid, bannerUrl: 3 }, /payload\.bannerUrl/],
+    [{ ...valid, updatedAt: 'yesterday' }, /payload\.updatedAt/],
+  ] as const) {
+    const result = parseServersEvent(
+      'server.updated',
+      json(serversMessage('server.updated', payload)),
+    );
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.match(result.reason, path);
+  }
 });
 
 const dmCreated = (overrides: Record<string, unknown> = {}) => ({

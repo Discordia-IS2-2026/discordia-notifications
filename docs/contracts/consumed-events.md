@@ -9,10 +9,10 @@ No publica eventos en RabbitMQ. Los efectos de tiempo real
 
 ## Colas
 
-| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                            |
-| ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated` |
-| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                         |
+| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                                              |
+| ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated`, `server.updated` |
+| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                                           |
 
 Ambas colas son durables y tienen su DLQ: `<cola>.dlq`, detrás del exchange
 `discordia.notifications.dlx` (direct, routing key = nombre de la cola).
@@ -85,8 +85,8 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
     tienen.
   - **Borrado permanente:** borra los `read_states` y las `mentions` de todos sus
     canales, pone en NULL `last_message_id`/`last_message_at` (messaging ya purgó esos
-    mensajes) y borra su fila de `server_suspensions` y todas sus preferencias de
-    notificación (`notification_settings`). Solo quedan las lápidas (`deleted_servers` y
+    mensajes) y borra sus filas de `server_suspensions` y `server_updates` y todas sus
+    preferencias de notificación (`notification_settings`). Solo quedan las lápidas (`deleted_servers` y
     `channels` con `deleted_at`), que hacen falta para que un evento tardío no reviva
     el servidor ni sus canales.
   - Emite `server.deleted` a `server:{serverId}` y después saca todos los sockets de
@@ -104,6 +104,20 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
   No se tocan membresías, canales ni señaladores: al reactivarse vuelve a aparecer
   como estaba.
 - Emite `server.suspended` / `server.reactivated` a `server:{serverId}` (ver
+  `socket-events.md`).
+
+### `server.updated`
+
+- **Campos usados:** `payload.serverId`, `payload.name`, `payload.iconUrl`,
+  `payload.bannerUrl` y `payload.updatedAt`. `changedFields` y `updatedBy` se descartan
+  en el parseo. Contrato del productor: `discordia-infra/contracts/server-settings-contract.md`.
+- **Efecto:** upsert en `server_updates` (`updated_at`) solo si `updatedAt` es posterior
+  al guardado y el servidor no está en `deleted_servers`: una edición que llega tarde
+  después de otra más nueva, o después del borrado, se ignora. Toma el lock del
+  servidor. **No guarda el nombre ni las imágenes:** notifications no muestra datos del
+  servidor (el historial, los avisos y el push llevan solo ids) y la fuente de verdad
+  es discordia-servers. La fila existe solo para ordenar.
+- Si se aplicó, emite `server.updated` a `server:{serverId}` con el estado vigente (ver
   `socket-events.md`).
 
 ### `channel.deleted`

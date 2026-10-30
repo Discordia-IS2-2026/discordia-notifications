@@ -13,6 +13,7 @@ export const MEMBER_REMOVED = 'member.removed';
 export const MEMBER_ADDED = 'member.added';
 export const SERVER_SUSPENDED = 'server.suspended';
 export const SERVER_REACTIVATED = 'server.reactivated';
+export const SERVER_UPDATED = 'server.updated';
 export const DM_ACTIVITY = 'dm.activity';
 export const DM_READ_STATE_UPDATED = 'dm_read_state.updated';
 export const SERVER_DELETED = 'server.deleted';
@@ -43,6 +44,15 @@ export type RealtimeEffect =
   | { type: 'membership.left'; userId: string; serverId: string; reason: string; revokedAt: Date }
   | { type: 'server.closed'; serverId: string }
   | { type: 'server.suspension'; serverId: string; suspended: boolean }
+  /** Nombre, ícono o banner editados: el estado vigente, para todos los miembros. */
+  | {
+      type: 'server.updated';
+      serverId: string;
+      name: string;
+      iconUrl: string | null;
+      bannerUrl: string | null;
+      updatedAt: Date;
+    }
   | {
       type: 'mention.received';
       userId: string;
@@ -199,6 +209,19 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         const event = effect.suspended ? SERVER_SUSPENDED : SERVER_REACTIVATED;
         attempt(event, { serverId }, () => {
           io.to(serverRoom(serverId)).emit(event, { serverId });
+        });
+        return;
+      }
+      case 'server.updated': {
+        const { serverId, name, iconUrl, bannerUrl, updatedAt } = effect;
+        attempt(SERVER_UPDATED, { serverId }, () => {
+          io.to(serverRoom(serverId)).emit(SERVER_UPDATED, {
+            serverId,
+            name,
+            iconUrl,
+            bannerUrl,
+            updatedAt: updatedAt.toISOString(),
+          });
         });
         return;
       }

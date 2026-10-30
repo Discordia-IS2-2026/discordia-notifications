@@ -10,6 +10,7 @@ import type {
   ServerDeletedEvent,
   ServerReactivatedEvent,
   ServerSuspendedEvent,
+  ServerUpdatedEvent,
 } from '../events/schemas.js';
 
 export type Tx = Prisma.TransactionClient;
@@ -114,7 +115,10 @@ export const applyServerDeleted = async (
   const settings = await tx.$executeRaw`
     DELETE FROM notification_settings WHERE server_id = ${serverId}::uuid
   `;
-  return inserted + closedMemberships + deletedChannels + purged + suspensions + settings;
+  const updates = await tx.$executeRaw`
+    DELETE FROM server_updates WHERE server_id = ${serverId}::uuid
+  `;
+  return inserted + closedMemberships + deletedChannels + purged + suspensions + settings + updates;
 };
 
 /**
@@ -172,6 +176,25 @@ export const applyServerReactivated = (
   tx: Tx,
   { payload: { serverId, reactivatedAt } }: ServerReactivatedEvent,
 ): Promise<number> => applyServerSuspension(tx, serverId, false, reactivatedAt);
+
+/**
+ * Orden de las ediciones de configuración (server.updated): 1 si el evento es
+ * más nuevo que el último aplicado y hay que reemitirlo, 0 si llegó tarde o el
+ * servidor ya se borró. No guarda nombre ni imágenes (la fuente es servers).
+ */
+export const applyServerUpdated = async (
+  tx: Tx,
+  { payload: { serverId, updatedAt } }: ServerUpdatedEvent,
+): Promise<number> => {
+  await lockServer(tx, serverId);
+  return tx.$executeRaw`
+    INSERT INTO server_updates (server_id, updated_at)
+    SELECT ${serverId}::uuid, ${updatedAt}::timestamptz
+    WHERE NOT EXISTS (SELECT 1 FROM deleted_servers WHERE server_id = ${serverId}::uuid)
+    ON CONFLICT (server_id) DO UPDATE SET updated_at = EXCLUDED.updated_at
+    WHERE server_updates.updated_at < EXCLUDED.updated_at
+  `;
+};
 
 /** Lápida del canal: el primer deletedAt y el primer serverId conocidos se conservan. */
 export const applyChannelDeleted = async (

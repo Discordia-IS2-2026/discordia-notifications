@@ -16,7 +16,7 @@ import type {
 import type { ChannelRow, Tx } from '../../src/projections/projections.js';
 import { createPushNotifier } from '../../src/push/notifier.js';
 import type { PushEffect, PushNotifier } from '../../src/push/notifier.js';
-import { createRealtimeNotifier } from '../../src/realtime/notifier.js';
+import { createRealtimeNotifier, noopNotifier } from '../../src/realtime/notifier.js';
 import type { RealtimeEffect, RealtimeNotifier } from '../../src/realtime/notifier.js';
 import { fakeIo, spyLogger } from '../helpers/fake-io.js';
 
@@ -597,6 +597,74 @@ for (const [type, suspended] of [
     });
   });
 }
+
+const serverUpdated = (updatedAt = new Date('2026-10-29T15:00:00.000Z')): ServersEvent => ({
+  eventId: randomUUID(),
+  type: 'server.updated',
+  payload: {
+    serverId,
+    name: 'Renamed',
+    iconUrl: 'https://media.test/discordia-media/server_icon/a.png',
+    bannerUrl: null,
+    updatedAt,
+  },
+});
+
+test('server.updated re-emits the snapshot only when it is newer than the last one', async () => {
+  const event = serverUpdated();
+  const fake = fakeTx([1]);
+  assert.deepEqual(await projectServersEvent(fake.tx, event), {
+    changed: 1,
+    effects: [
+      {
+        type: 'server.updated',
+        serverId,
+        name: 'Renamed',
+        iconUrl: 'https://media.test/discordia-media/server_icon/a.png',
+        bannerUrl: null,
+        updatedAt: new Date('2026-10-29T15:00:00.000Z'),
+      },
+    ],
+  });
+  assert.match(fake.statements[0] ?? '', /pg_advisory_xact_lock/);
+  assert.match(
+    fake.statements[1] ?? '',
+    /INSERT INTO server_updates .* WHERE server_updates\.updated_at < EXCLUDED\.updated_at$/,
+  );
+  // Más viejo que el guardado, o servidor borrado (0 filas): no se reemite.
+  assert.deepEqual(await projectServersEvent(fakeTx([0]).tx, event), { changed: 0, effects: [] });
+});
+
+test('server.updated is emitted after the commit, once per eventId', async () => {
+  const event = serverUpdated();
+  const order: string[] = [];
+  const published: RealtimeEffect[][] = [];
+  const claims = new Set<string>();
+  const db = {
+    $transaction: async <T>(fn: (tx: Tx) => Promise<T>) => {
+      // processed_events: la primera vez se inserta (1), la reentrega choca (0).
+      const claimed = claims.has(event.eventId) ? 0 : 1;
+      claims.add(event.eventId);
+      const result = await fn(fakeTx([claimed, 1]).tx);
+      order.push('commit');
+      return result;
+    },
+  } as unknown as TransactionalDb;
+  const realtime: RealtimeNotifier = {
+    ...noopNotifier,
+    publish: (effects) => {
+      order.push('emit');
+      published.push([...effects]);
+    },
+  };
+  const process = createEventProcessor(db, projectServersEvent, realtime);
+
+  assert.equal(await process(event), 'applied');
+  assert.equal(await process(event), 'duplicate');
+  assert.deepEqual(order, ['commit', 'emit', 'commit']);
+  assert.equal(published.length, 1);
+  assert.equal(published[0]?.[0]?.type, 'server.updated');
+});
 
 const dm = (overrides: Partial<DmCreatedEvent> = {}): DmCreatedEvent => ({
   eventId: randomUUID(),

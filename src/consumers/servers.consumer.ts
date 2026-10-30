@@ -18,6 +18,7 @@ export const SERVERS_ROUTING_KEYS = [
   'channel.deleted',
   'server.suspended',
   'server.reactivated',
+  'server.updated',
 ] as const;
 
 export interface ServersConsumerOptions {
@@ -32,7 +33,7 @@ export interface ServersConsumerOptions {
   retry?: RetryPolicy;
 }
 
-/** Membresías, servidores y canales borrados, desde discordia-servers. */
+/** Membresías, servidores (estado y configuración) y canales borrados, desde discordia-servers. */
 export const serversConsumer = ({
   db,
   exchange,
