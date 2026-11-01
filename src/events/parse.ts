@@ -6,6 +6,8 @@ import {
   membershipAddedSchema,
   membershipRevokedSchema,
   messageCreatedSchema,
+  reportCreatedSchema,
+  reportResolvedSchema,
   serverDeletedSchema,
   serverReactivatedSchema,
   serverSuspendedSchema,
@@ -72,6 +74,8 @@ export const parseServersEvent: EventParser<ServersEvent> = createParser<Servers
   'server.suspended': serverSuspendedSchema,
   'server.reactivated': serverReactivatedSchema,
   'server.updated': serverUpdatedSchema,
+  'report.created': reportCreatedSchema,
+  'report.resolved': reportResolvedSchema,
 });
 
 export const parseMessagingEvent: EventParser<MessagingEvent> = createParser<MessagingEvent>({

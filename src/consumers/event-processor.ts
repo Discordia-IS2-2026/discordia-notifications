@@ -160,6 +160,34 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
         updatedAt,
       });
     }
+    // No hay nada que proyectar: solo se reenvía el aviso. Cuenta como aplicado
+    // por la fila de processed_events, así una reentrega no avisa dos veces.
+    case 'report.created': {
+      const { reviewerIds, serverId, reportId, targetType, createdAt } = event.payload;
+      return {
+        changed: 1,
+        effects: [
+          { type: 'report.created', reviewerIds, serverId, reportId, targetType, createdAt },
+        ],
+      };
+    }
+    case 'report.resolved': {
+      const { reviewerIds, serverId, reportId, status, resolvedBy, resolvedAt } = event.payload;
+      return {
+        changed: 1,
+        effects: [
+          {
+            type: 'report.resolved',
+            reviewerIds,
+            serverId,
+            reportId,
+            status,
+            resolvedBy,
+            resolvedAt,
+          },
+        ],
+      };
+    }
   }
 };
 

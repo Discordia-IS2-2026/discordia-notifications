@@ -19,6 +19,8 @@ export const DM_READ_STATE_UPDATED = 'dm_read_state.updated';
 export const SERVER_DELETED = 'server.deleted';
 export const CHANNEL_NOTIFICATION = 'channel.notification';
 export const NOTIFICATION_SETTINGS_UPDATED = 'notification_settings.updated';
+export const REPORT_CREATED = 'report.created';
+export const REPORT_RESOLVED = 'report.resolved';
 
 /** Una preferencia de notificación tal como quedó (level null y muted false = sin configurar). */
 export interface NotificationSettingChange {
@@ -86,6 +88,25 @@ export type RealtimeEffect =
       senderId: string;
       messageId: string;
       createdAt: Date;
+    }
+  /** Reporte nuevo: a cada moderador (reviewerIds), conectado en cualquier pestaña. */
+  | {
+      type: 'report.created';
+      reviewerIds: string[];
+      serverId: string;
+      reportId: string;
+      targetType: 'MESSAGE' | 'USER';
+      createdAt: Date;
+    }
+  /** Un moderador cerró un reporte: el resto lo saca de su lista de pendientes. */
+  | {
+      type: 'report.resolved';
+      reviewerIds: string[];
+      serverId: string;
+      reportId: string;
+      status: 'RESOLVED' | 'DISMISSED';
+      resolvedBy: string;
+      resolvedAt: Date;
     }
   /** El punto de lectura de userId en la conversación avanzó (su propio DM). */
   | {
@@ -262,6 +283,35 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
             createdAt: createdAt.toISOString(),
           });
         });
+        return;
+      }
+      case 'report.created': {
+        const { reviewerIds, serverId, reportId, targetType, createdAt } = effect;
+        for (const userId of reviewerIds) {
+          attempt(REPORT_CREATED, { userId, serverId, reportId }, () => {
+            io.to(userRoom(userId)).emit(REPORT_CREATED, {
+              serverId,
+              reportId,
+              targetType,
+              createdAt: createdAt.toISOString(),
+            });
+          });
+        }
+        return;
+      }
+      case 'report.resolved': {
+        const { reviewerIds, serverId, reportId, status, resolvedBy, resolvedAt } = effect;
+        for (const userId of reviewerIds) {
+          attempt(REPORT_RESOLVED, { userId, serverId, reportId }, () => {
+            io.to(userRoom(userId)).emit(REPORT_RESOLVED, {
+              serverId,
+              reportId,
+              status,
+              resolvedBy,
+              resolvedAt: resolvedAt.toISOString(),
+            });
+          });
+        }
         return;
       }
       case 'dm.read':
