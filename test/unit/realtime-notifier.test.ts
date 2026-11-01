@@ -387,3 +387,70 @@ test('a failing DM emit is logged as warn with ids only and never throws', () =>
     assert.deepEqual(Object.keys(context).sort(), ['conversationId', 'err', 'event', 'userId']);
   }
 });
+
+test('report.created goes to each reviewer room only, with ids and no content', () => {
+  const { io, calls } = fakeIo();
+  const { logger, entries } = spyLogger();
+  const [first, second] = [randomUUID(), randomUUID()];
+  const reportId = randomUUID();
+  const createdAt = new Date('2026-10-31T12:00:00.000Z');
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'report.created',
+      reviewerIds: [first!, second!],
+      serverId,
+      reportId,
+      targetType: 'MESSAGE',
+      createdAt,
+    },
+  ]);
+
+  const body = { serverId, reportId, targetType: 'MESSAGE', createdAt: createdAt.toISOString() };
+  assert.deepEqual(calls, [
+    ['emit', `user:${first}`, 'report.created', body],
+    ['emit', `user:${second}`, 'report.created', body],
+  ]);
+  assert.deepEqual(entries, [
+    [
+      'debug',
+      { event: 'report.created', userId: first, serverId, reportId },
+      'realtime event sent',
+    ],
+    [
+      'debug',
+      { event: 'report.created', userId: second, serverId, reportId },
+      'realtime event sent',
+    ],
+  ]);
+});
+
+test('report.resolved goes to each reviewer room with the closing status', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+  const reviewer = randomUUID();
+  const resolvedBy = randomUUID();
+  const reportId = randomUUID();
+  const resolvedAt = new Date('2026-10-31T13:00:00.000Z');
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'report.resolved',
+      reviewerIds: [reviewer],
+      serverId,
+      reportId,
+      status: 'DISMISSED',
+      resolvedBy,
+      resolvedAt,
+    },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${reviewer}`,
+      'report.resolved',
+      { serverId, reportId, status: 'DISMISSED', resolvedBy, resolvedAt: resolvedAt.toISOString() },
+    ],
+  ]);
+});

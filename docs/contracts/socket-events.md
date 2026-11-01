@@ -289,6 +289,23 @@ una conversación como canal.
 { "serverId": "uuid" }
 ```
 
+### `report.created` y `report.resolved`
+
+- **Room:** `user:{userId}` de cada moderador del servidor (owner y roles con permiso
+  para revisar reportes, según discordia-servers). Un miembro común nunca los recibe.
+- **Cuándo:** después del commit del evento homónimo de discordia-servers: un miembro
+  reportó un mensaje o un usuario, o un moderador cerró un reporte.
+- **Uso:** con `report.created` el cliente avisa al moderador conectado y recarga la
+  lista de pendientes si la tiene abierta; con `report.resolved` saca ese reporte de
+  la lista. Solo ids: el detalle (motivo, texto) se pide con
+  `GET /servers/{serverId}/reports`. Si el socket estaba caído, la lista se ve
+  completa en el próximo GET.
+
+```json
+{ "serverId": "uuid", "reportId": "uuid", "targetType": "MESSAGE", "createdAt": "2026-10-31T12:00:00.000Z" }
+{ "serverId": "uuid", "reportId": "uuid", "status": "DISMISSED", "resolvedBy": "uuid", "resolvedAt": "2026-10-31T13:00:00.000Z" }
+```
+
 ## Garantías
 
 - Los emits van siempre después del commit, nunca dentro de la transacción.

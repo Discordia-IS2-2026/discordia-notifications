@@ -70,6 +70,21 @@ const validServersEvents = {
     updatedBy: userId,
     updatedAt: '2026-10-29T15:00:00.000Z',
   },
+  'report.created': {
+    reportId: randomUUID(),
+    serverId,
+    targetType: 'MESSAGE',
+    reviewerIds: [userId],
+    createdAt: '2026-10-31T12:00:00.000Z',
+  },
+  'report.resolved': {
+    reportId: randomUUID(),
+    serverId,
+    status: 'DISMISSED',
+    resolvedBy: userId,
+    reviewerIds: [userId],
+    resolvedAt: '2026-10-31T13:00:00.000Z',
+  },
 } as const;
 
 for (const [type, payload] of Object.entries(validServersEvents)) {
@@ -430,4 +445,38 @@ test('other DM events are unknown to the messaging parser (they carry content)',
     assert.equal(result.ok, false, type);
     if (!result.ok) assert.match(result.reason, /unknown event type/);
   }
+});
+
+test('report events drop anything that is not an id (reason, content)', () => {
+  const payload = { ...validServersEvents['report.created'], reason: 'insultos', content: 'x' };
+  const result = parseServersEvent(
+    'report.created',
+    json(serversMessage('report.created', payload)),
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(Object.keys(result.event.payload).sort(), [
+    'createdAt',
+    'reportId',
+    'reviewerIds',
+    'serverId',
+    'targetType',
+  ]);
+});
+
+test('report events without valid reviewer ids go to the DLQ path', () => {
+  for (const reviewerIds of [undefined, 'all', ['not-a-uuid']]) {
+    const payload = { ...validServersEvents['report.created'], reviewerIds };
+    const result = parseServersEvent(
+      'report.created',
+      json(serversMessage('report.created', payload)),
+    );
+    assert.equal(result.ok, false, JSON.stringify(reviewerIds));
+  }
+  const resolved = { ...validServersEvents['report.resolved'], status: 'PENDING' };
+  assert.equal(
+    parseServersEvent('report.resolved', json(serversMessage('report.resolved', resolved))).ok,
+    false,
+  );
 });

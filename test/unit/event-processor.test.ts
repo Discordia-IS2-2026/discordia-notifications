@@ -666,6 +666,69 @@ test('server.updated is emitted after the commit, once per eventId', async () =>
   assert.equal(published[0]?.[0]?.type, 'server.updated');
 });
 
+test('report.created forwards the notice to every reviewer, once per eventId', async () => {
+  const reviewerIds = [randomUUID(), randomUUID()];
+  const reportId = randomUUID();
+  const createdAt = new Date('2026-10-31T12:00:00.000Z');
+  const event: ServersEvent = {
+    eventId: randomUUID(),
+    type: 'report.created',
+    payload: { reportId, serverId, targetType: 'USER', reviewerIds, createdAt },
+  };
+  const fake = fakeTx([]);
+  assert.deepEqual(await projectServersEvent(fake.tx, event), {
+    changed: 1,
+    effects: [
+      { type: 'report.created', reviewerIds, serverId, reportId, targetType: 'USER', createdAt },
+    ],
+  });
+  // Nada que proyectar: no toca ninguna tabla.
+  assert.deepEqual(fake.statements, []);
+
+  const published: RealtimeEffect[][] = [];
+  const claims = new Set<string>();
+  const db = {
+    $transaction: async <T>(fn: (tx: Tx) => Promise<T>) => {
+      const claimed = claims.has(event.eventId) ? 0 : 1;
+      claims.add(event.eventId);
+      return fn(fakeTx([claimed]).tx);
+    },
+  } as unknown as TransactionalDb;
+  const process = createEventProcessor(db, projectServersEvent, {
+    ...noopNotifier,
+    publish: (effects) => published.push([...effects]),
+  });
+  assert.equal(await process(event), 'applied');
+  assert.equal(await process(event), 'duplicate');
+  assert.equal(published.length, 1);
+});
+
+test('report.resolved forwards the closing status to every reviewer', async () => {
+  const reviewerIds = [randomUUID()];
+  const reportId = randomUUID();
+  const resolvedBy = randomUUID();
+  const resolvedAt = new Date('2026-10-31T13:00:00.000Z');
+  const event: ServersEvent = {
+    eventId: randomUUID(),
+    type: 'report.resolved',
+    payload: { reportId, serverId, status: 'RESOLVED', resolvedBy, reviewerIds, resolvedAt },
+  };
+  assert.deepEqual(await projectServersEvent(fakeTx([]).tx, event), {
+    changed: 1,
+    effects: [
+      {
+        type: 'report.resolved',
+        reviewerIds,
+        serverId,
+        reportId,
+        status: 'RESOLVED',
+        resolvedBy,
+        resolvedAt,
+      },
+    ],
+  });
+});
+
 const dm = (overrides: Partial<DmCreatedEvent> = {}): DmCreatedEvent => ({
   eventId: randomUUID(),
   type: 'dm.created',

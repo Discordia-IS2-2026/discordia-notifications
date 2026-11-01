@@ -67,6 +67,31 @@ export const channelDeletedSchema = serversEnvelope(
   z.object({ serverId: id, channelId: id, deletedAt: timestamp }),
 );
 
+// Avisos a los moderadores (US "Reportar mensaje o usuario"). Solo ids: servers no
+// manda ni el motivo ni el texto. reviewerIds los calcula servers con sus roles.
+export const reportCreatedSchema = serversEnvelope(
+  'report.created',
+  z.object({
+    reportId: id,
+    serverId: id,
+    targetType: z.enum(['MESSAGE', 'USER']),
+    reviewerIds: z.array(id),
+    createdAt: timestamp,
+  }),
+);
+
+export const reportResolvedSchema = serversEnvelope(
+  'report.resolved',
+  z.object({
+    reportId: id,
+    serverId: id,
+    status: z.enum(['RESOLVED', 'DISMISSED']),
+    resolvedBy: id,
+    reviewerIds: z.array(id),
+    resolvedAt: timestamp,
+  }),
+);
+
 // --- discordia-messaging: evento plano, sin envoltura ---
 
 export const messageCreatedSchema = z.object({
@@ -113,6 +138,8 @@ export type ChannelDeletedEvent = z.infer<typeof channelDeletedSchema>;
 export type ServerSuspendedEvent = z.infer<typeof serverSuspendedSchema>;
 export type ServerReactivatedEvent = z.infer<typeof serverReactivatedSchema>;
 export type ServerUpdatedEvent = z.infer<typeof serverUpdatedSchema>;
+export type ReportCreatedEvent = z.infer<typeof reportCreatedSchema>;
+export type ReportResolvedEvent = z.infer<typeof reportResolvedSchema>;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
 export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
 
@@ -126,6 +153,8 @@ export type ServersEvent =
   | ChannelDeletedEvent
   | ServerSuspendedEvent
   | ServerReactivatedEvent
-  | ServerUpdatedEvent;
+  | ServerUpdatedEvent
+  | ReportCreatedEvent
+  | ReportResolvedEvent;
 
 export type ConsumedEvent = ServersEvent | MessagingEvent;

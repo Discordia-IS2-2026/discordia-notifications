@@ -25,7 +25,10 @@ import { timeuuidFor } from '../helpers/timeuuid.js';
 // procesamiento usan los repositorios reales; la visibilidad (servers), el socket y
 // el push son falsos y registran lo que se publicaría.
 
-const at = (minute: number): Date => new Date(Date.UTC(2026, 9, 1, 12, minute));
+// Relativo a ahora, como history.test.ts: el historial solo devuelve los últimos
+// NOTIFICATION_HISTORY_DAYS (30) días, y una fecha fija deja de estar adentro.
+const base = Math.floor((Date.now() - 2 * 60 * 60 * 1000) / 60_000) * 60_000;
+const at = (minute: number): Date => new Date(base + minute * 60_000);
 
 test('notification settings against PostgreSQL', async (t) => {
   const created = {

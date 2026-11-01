@@ -131,6 +131,18 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
   y las preferencias de notificación de ese canal (`notification_settings`, ADR 0005).
 - `channelCreatedAt` (aditivo, lo usa messaging para la purga) se descarta al parsear.
 
+### `report.created` / `report.resolved`
+
+- **Campos usados:** `payload.reportId`, `payload.serverId`, `payload.reviewerIds` y,
+  según el evento, `payload.targetType` y `payload.createdAt`, o `payload.status`
+  (`RESOLVED` o `DISMISSED`), `payload.resolvedBy` y `payload.resolvedAt`. Cualquier
+  otro campo se descarta al parsear (servers no manda ni el motivo ni el texto).
+- **Efecto:** ninguno en las tablas: solo se registra el `eventId` en
+  `processed_events`, así una reentrega no avisa dos veces. `reviewerIds` los calcula
+  servers con sus roles (notifications no los conoce).
+- Emite `report.created` o `report.resolved` a `user:{id}` de cada `reviewerIds` (ver
+  `socket-events.md`).
+
 ## discordia-messaging
 
 Evento plano, sin envoltura (`publishEvent` en
