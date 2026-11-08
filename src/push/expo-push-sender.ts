@@ -30,6 +30,8 @@ export interface ExpoPushContent {
   title: string;
   body: string;
   data: ExpoPushData;
+  /** Segundos que Expo guarda el aviso si el dispositivo está offline (una llamada no sirve tarde). */
+  ttl?: number;
 }
 
 /** Corre `task` dentro de `delayMs`; devuelve cómo cancelarla. */
@@ -232,6 +234,7 @@ export const createExpoPushSender = ({
       sound: 'default',
       priority: 'high',
       channelId: 'default',
+      ...(content.ttl === undefined ? {} : { ttl: content.ttl }),
     }));
     const response = await withRetries('expo push', ids, () => post(EXPO_PUSH_SEND_URL, messages));
     if (response === undefined) return;

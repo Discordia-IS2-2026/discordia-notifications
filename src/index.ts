@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { config } from './config/index.js';
 import { messagingConsumer } from './consumers/messaging.consumer.js';
 import { serversConsumer } from './consumers/servers.consumer.js';
+import { voiceConsumer } from './consumers/voice.consumer.js';
 import { dependencyChecks } from './health/dependency-checks.js';
 import { createReadinessProbe } from './health/readiness.js';
 import { disconnectPrisma, prisma } from './infra/database/prisma.js';
@@ -112,6 +113,14 @@ const main = async (): Promise<void> => {
       realtime,
       push,
       gate,
+    }),
+  );
+  await rabbitmq.addSetup(
+    voiceConsumer({
+      db: prisma,
+      exchange: config.rabbitmq.voiceExchange,
+      logger: loggerFor('voice-consumer'),
+      push,
     }),
   );
   await rabbitmq.start();

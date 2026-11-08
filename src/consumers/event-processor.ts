@@ -4,6 +4,7 @@ import type {
   MessageCreatedEvent,
   MessagingEvent,
   ServersEvent,
+  VoiceEvent,
 } from '../events/schemas.js';
 import {
   applyChannelDeleted,
@@ -304,3 +305,23 @@ export const projectDmCreated: Projection<DmCreatedEvent> = async (tx, event) =>
 /** La cola de messaging trae mensajes de canal y DMs: cada uno con su proyección. */
 export const projectMessagingEvent: Projection<MessagingEvent> = (tx, event) =>
   event.type === 'dm.created' ? projectDmCreated(tx, event) : projectMessageCreated(tx, event);
+
+/**
+ * call.incoming: un push al destinatario. No hay nada que proyectar (la llamada vive en
+ * discordia-voice y el aviso en pantalla le llega por su propio socket): se cuenta como
+ * aplicado por la fila de processed_events, así una reentrega no avisa dos veces. El
+ * notifier descarta el push si la llamada ya dejó de sonar cuando le toca enviarlo.
+ */
+export const projectVoiceEvent: Projection<VoiceEvent> = async (_tx, event) => ({
+  changed: 1,
+  effects: [],
+  push: [
+    {
+      type: 'call',
+      userId: event.payload.calleeId,
+      callId: event.payload.callId,
+      conversationId: event.payload.conversationId,
+      expiresAt: event.payload.expiresAt.toISOString(),
+    },
+  ],
+});

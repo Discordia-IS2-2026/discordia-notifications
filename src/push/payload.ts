@@ -7,7 +7,9 @@ export type PushEffect =
   /** Una fila nueva en `direct_inbox` para userId (el destinatario). */
   | { type: 'dm'; userId: string; conversationId: string; messageId: string }
   /** Mensaje nuevo (sin mención) en un canal con nivel 'all' para userId (ADR 0005). */
-  | { type: 'message'; userId: string; serverId: string; channelId: string; messageId: string };
+  | { type: 'message'; userId: string; serverId: string; channelId: string; messageId: string }
+  /** Llamada privada entrante para userId (el destinatario). `expiresAt` = cuándo deja de sonar. */
+  | { type: 'call'; userId: string; callId: string; conversationId: string; expiresAt: string };
 
 /**
  * Lo que recibe el Service Worker. Sin contenido de mensajes ni nombres: solo
@@ -45,6 +47,16 @@ export type PushPayload =
       serverId: string;
       channelId: string;
       messageId: string;
+    }
+  | {
+      type: 'call';
+      title: string;
+      body: string;
+      tag: string;
+      url: string;
+      callId: string;
+      conversationId: string;
+      expiresAt: string;
     };
 
 /**
@@ -53,17 +65,28 @@ export type PushPayload =
  */
 export type ExpoPushData =
   | { type: 'mention' | 'message'; serverId: string; channelId: string; messageId: string }
-  | { type: 'dm'; conversationId: string; messageId: string };
+  | { type: 'dm'; conversationId: string; messageId: string }
+  | { type: 'call'; callId: string; conversationId: string; expiresAt: string };
 
-export const buildExpoPushData = (effect: PushEffect): ExpoPushData =>
-  effect.type === 'dm'
-    ? { type: 'dm', conversationId: effect.conversationId, messageId: effect.messageId }
-    : {
-        type: effect.type,
-        serverId: effect.serverId,
-        channelId: effect.channelId,
-        messageId: effect.messageId,
-      };
+export const buildExpoPushData = (effect: PushEffect): ExpoPushData => {
+  if (effect.type === 'call') {
+    return {
+      type: 'call',
+      callId: effect.callId,
+      conversationId: effect.conversationId,
+      expiresAt: effect.expiresAt,
+    };
+  }
+  if (effect.type === 'dm') {
+    return { type: 'dm', conversationId: effect.conversationId, messageId: effect.messageId };
+  }
+  return {
+    type: effect.type,
+    serverId: effect.serverId,
+    channelId: effect.channelId,
+    messageId: effect.messageId,
+  };
+};
 
 /**
  * `count` es el conteo actual (después del commit): menciones sin leer del
@@ -71,6 +94,21 @@ export const buildExpoPushData = (effect: PushEffect): ExpoPushData =>
  * leer). Rutas: discordia-web src/routes/AppRoutes.tsx.
  */
 export const buildPushPayload = (effect: PushEffect, count: number): PushPayload => {
+  if (effect.type === 'call') {
+    const { callId, conversationId, expiresAt } = effect;
+    // Sin el nombre de quien llama (ADR 0003, punto 4): el push pasa por terceros y se ve
+    // en la pantalla bloqueada. La app muestra el nombre al abrir la conversación.
+    return {
+      type: 'call',
+      title: 'Llamada entrante',
+      body: 'Te están llamando por un chat directo',
+      tag: `call:${callId}`,
+      url: `/messages/${conversationId}`,
+      callId,
+      conversationId,
+      expiresAt,
+    };
+  }
   if (effect.type === 'message') {
     const { serverId, channelId, messageId } = effect;
     return {

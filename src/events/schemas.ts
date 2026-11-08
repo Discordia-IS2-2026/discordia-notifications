@@ -131,6 +131,29 @@ export const dmCreatedSchema = z
     path: ['recipientId'],
   });
 
+// --- discordia-voice: { eventId, type, occurredAt, to, payload: {...} } ---
+// Solo se consume call.incoming. Los datos de negocio se leen de `payload`. El nombre y el
+// avatar de quien llama (payload.caller) no se declaran: el push no los lleva.
+export const callIncomingSchema = z
+  .object({
+    eventId: id,
+    type: z.literal('call.incoming'),
+    payload: z.object({
+      callId: id,
+      conversationId: id,
+      callerId: id,
+      calleeId: id,
+      expiresAt: timestamp,
+    }),
+  })
+  .refine(
+    (event) => event.payload.callerId.toLowerCase() !== event.payload.calleeId.toLowerCase(),
+    {
+      message: 'callerId and calleeId must differ',
+      path: ['payload', 'calleeId'],
+    },
+  );
+
 export type MembershipAddedEvent = z.infer<typeof membershipAddedSchema>;
 export type MembershipRevokedEvent = z.infer<typeof membershipRevokedSchema>;
 export type ServerDeletedEvent = z.infer<typeof serverDeletedSchema>;
@@ -142,6 +165,11 @@ export type ReportCreatedEvent = z.infer<typeof reportCreatedSchema>;
 export type ReportResolvedEvent = z.infer<typeof reportResolvedSchema>;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
 export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
+
+export type CallIncomingEvent = z.infer<typeof callIncomingSchema>;
+
+/** Lo que llega por la cola de voice: llamadas privadas entrantes. */
+export type VoiceEvent = CallIncomingEvent;
 
 /** Lo que llega por la cola de messaging: mensajes de canal y DMs nuevos. */
 export type MessagingEvent = MessageCreatedEvent | DmCreatedEvent;
@@ -157,4 +185,4 @@ export type ServersEvent =
   | ReportCreatedEvent
   | ReportResolvedEvent;
 
-export type ConsumedEvent = ServersEvent | MessagingEvent;
+export type ConsumedEvent = ServersEvent | MessagingEvent | VoiceEvent;

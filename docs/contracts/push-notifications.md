@@ -12,6 +12,7 @@ cliente en el evento `push` (`event.data.json()`). Decisiones en
 | `message.created` con `mentions` | Cada usuario con una fila nueva en `mentions` (no el autor)  | `mention` |
 | `message.created` (nivel `all`)  | Cada miembro con nivel efectivo `all` que no esté mencionado | `message` |
 | `dm.created`                     | El destinatario, si se guardó su fila en `direct_inbox`      | `dm`      |
+| `call.incoming` (voice)          | El destinatario de la llamada, mientras sigue sonando        | `call`    |
 
 - **Mensajes de canal (`mention` y `message`):** solo si el nivel efectivo del usuario lo
   permite (silenciado o `none`: nada; `mentions`: solo menciones; `all`: todo) y si puede
@@ -89,6 +90,33 @@ ids son UUID en minúsculas tal como llegaron en el evento.
 - Se manda solo si el canal sigue sin leer. El `data` de Expo es
   `{ "type": "message", "serverId", "channelId", "messageId" }` (la app lo abre como una
   mención).
+
+### `call`
+
+```json
+{
+  "type": "call",
+  "title": "Llamada entrante",
+  "body": "Te están llamando por un chat directo",
+  "tag": "call:<callId>",
+  "url": "/messages/<conversationId>",
+  "callId": "uuid",
+  "conversationId": "uuid",
+  "expiresAt": "ISO"
+}
+```
+
+- Sin el nombre de quien llama (ADR 0003): la app lo muestra al abrir la conversación.
+- Solo suena si la llamada sigue vigente: no se manda si `expiresAt` ya pasó, y el TTL (web
+  y Expo) es lo que le queda de timbre (entre 1 s y el TTL por defecto), porque un aviso
+  tardío de una llamada cortada solo confunde. No hay conteo de no leídos que consultar.
+- El Service Worker debería mostrarla con `requireInteraction` y no ocultarla porque haya
+  una pestaña abierta en otra pantalla: si la pestaña está visible, la app ya muestra el
+  aviso propio y el SW puede omitirla. El `data` de Expo es
+  `{ "type": "call", "callId", "conversationId", "expiresAt" }` y la app abre la
+  conversación `conversationId`.
+- Respeta `push_enabled`. Voice ya verificó que no haya bloqueo entre las dos personas.
+- Si la llamada se corta antes de que el aviso se vea, el cliente puede cerrarla por `tag`.
 
 ### Campos comunes
 

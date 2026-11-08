@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 
 import {
+  callIncomingSchema,
   channelDeletedSchema,
   dmCreatedSchema,
   membershipAddedSchema,
@@ -13,7 +14,7 @@ import {
   serverSuspendedSchema,
   serverUpdatedSchema,
 } from './schemas.js';
-import type { MessagingEvent, ServersEvent } from './schemas.js';
+import type { MessagingEvent, ServersEvent, VoiceEvent } from './schemas.js';
 
 export type ParseResult<E> =
   | { ok: true; event: E }
@@ -81,4 +82,8 @@ export const parseServersEvent: EventParser<ServersEvent> = createParser<Servers
 export const parseMessagingEvent: EventParser<MessagingEvent> = createParser<MessagingEvent>({
   'message.created': messageCreatedSchema,
   'dm.created': dmCreatedSchema,
+});
+
+export const parseVoiceEvent: EventParser<VoiceEvent> = createParser<VoiceEvent>({
+  'call.incoming': callIncomingSchema,
 });

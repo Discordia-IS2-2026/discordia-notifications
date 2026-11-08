@@ -13,6 +13,7 @@ No publica eventos en RabbitMQ. Los efectos de tiempo real
 | ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated`, `server.updated` |
 | `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                                           |
+| `discordia-notifications.voice`     | `discordia.voice` (`RABBITMQ_VOICE_EXCHANGE`)         | `call.incoming`                                                                                                                           |
 
 Ambas colas son durables y tienen su DLQ: `<cola>.dlq`, detrás del exchange
 `discordia.notifications.dlx` (direct, routing key = nombre de la cola).
@@ -221,3 +222,44 @@ Mensaje directo nuevo (contrato en `discordia-messaging`,
 - **Bloqueos:** messaging no publica eventos de bloqueo. Los DMs recibidos antes de un
   bloqueo siguen contando como sin leer hasta que se lee la conversación (limitación
   aceptada, ver [ADR 0002](../adr/ADR-0002-dm-notifications.md)).
+
+## discordia-voice
+
+Envoltura igual a la de servers (`discordia-voice/src/call-service.ts`, `publish`): los datos
+de negocio van en `payload`; `eventId` y `type` en la raíz. Exchange `discordia.voice`
+(topic, durable), routing key = `type`. Voice publica también `call.accepted` y
+`call.ended`, y eventos de presencia: **no se enlazan**, la app los recibe por el socket de
+voice.
+
+### `call.incoming`
+
+Llamada privada nueva que empezó a sonar para el destinatario.
+
+```json
+{
+  "eventId": "uuid",
+  "type": "call.incoming",
+  "occurredAt": "ISO",
+  "to": ["uuid del destinatario"],
+  "payload": {
+    "callId": "uuid",
+    "conversationId": "uuid",
+    "callerId": "uuid",
+    "calleeId": "uuid",
+    "caller": { "name": "…", "avatarUrl": null },
+    "expiresAt": "ISO"
+  }
+}
+```
+
+- **Campos usados:** `payload.callId`, `payload.conversationId`, `payload.callerId`,
+  `payload.calleeId` y `payload.expiresAt`. `to`, `occurredAt` y `payload.caller` (nombre y
+  avatar) se descartan: el push no lleva nombres (ADR 0003, punto 4). Se rechaza (DLQ) si
+  `callerId` es igual a `calleeId`.
+- **Efecto:** solo un push al `calleeId` (tipo `call`). No hay proyección ni tablas: la
+  llamada vive en voice. El `eventId` se registra en `processed_events`, así una reentrega no
+  avisa dos veces.
+- **Garantías de voice:** se publica con confirmación y persistente; si el aviso no sale,
+  voice cancela la llamada. Es at-least-once.
+- **Vigencia:** el notifier no manda el push si `expiresAt` ya pasó cuando le toca enviarlo
+  (evento demorado o reintentos), y usa lo que le queda de timbre como TTL.
