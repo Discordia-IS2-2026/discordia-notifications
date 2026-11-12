@@ -2,6 +2,7 @@ import type { z } from 'zod';
 
 import {
   channelDeletedSchema,
+  platformStatusUpdatedSchema,
   dmCreatedSchema,
   membershipAddedSchema,
   membershipRevokedSchema,
@@ -14,6 +15,7 @@ import {
   serverUpdatedSchema,
 } from './schemas.js';
 import type { MessagingEvent, ServersEvent } from './schemas.js';
+import type { PlatformStatusUpdatedEvent } from './schemas.js';
 
 export type ParseResult<E> =
   | { ok: true; event: E }
@@ -81,4 +83,8 @@ export const parseServersEvent: EventParser<ServersEvent> = createParser<Servers
 export const parseMessagingEvent: EventParser<MessagingEvent> = createParser<MessagingEvent>({
   'message.created': messageCreatedSchema,
   'dm.created': dmCreatedSchema,
+});
+
+export const parsePlatformEvent = createParser<PlatformStatusUpdatedEvent>({
+  'platform.status.updated': platformStatusUpdatedSchema,
 });

@@ -1,7 +1,7 @@
 import type { Logger } from 'pino';
 import type { Server } from 'socket.io';
 
-import { serverRoom, userRoom } from './rooms.js';
+import { PLATFORM_STATUS_ROOM, serverRoom, userRoom } from './rooms.js';
 
 // Contrato de cada evento: docs/contracts/socket-events.md.
 
@@ -41,6 +41,7 @@ export interface ChannelActivity {
 
 /** Lo que cambió en el servidor por un evento ya commiteado, para reflejarlo en los sockets. */
 export type RealtimeEffect =
+  | { type: 'platform.status.updated' }
   | ({ type: 'channel.activity' } & ChannelActivity)
   | { type: 'membership.joined'; userId: string; serverId: string }
   | { type: 'membership.left'; userId: string; serverId: string; reason: string; revokedAt: Date }
@@ -167,6 +168,12 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
 
   const apply = (effect: RealtimeEffect): void => {
     switch (effect.type) {
+      case 'platform.status.updated': {
+        attempt(effect.type, {}, () => {
+          io.to(PLATFORM_STATUS_ROOM).emit(effect.type, {});
+        });
+        return;
+      }
       case 'channel.activity': {
         const { serverId, channelId, lastMessageId, lastMessageAt, authorId } = effect;
         attempt(effect.type, { serverId, channelId }, () => {

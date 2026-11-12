@@ -364,3 +364,12 @@ La configuración falla al arrancar si falta una variable requerida
 
 Para que el CI bloquee el merge hay que marcarlo como check obligatorio en la branch
 protection de GitHub.
+
+# Actualizaciones de incidentes
+
+El consumidor `discordia-notifications.platform` recibe `platform.status.updated`
+desde el exchange `discordia.platform`, con el mismo `RABBITMQ_URL` ya configurado.
+Deduplica por `eventId` y avisa por el WebSocket autenticado a todos los clientes.
+Cassandra (en el gateway) sigue siendo la fuente de verdad de los incidentes.
+Ver los contratos de [eventos consumidos](./docs/contracts/consumed-events.md)
+y [Socket.IO](./docs/contracts/socket-events.md).

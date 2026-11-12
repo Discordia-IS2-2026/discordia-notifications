@@ -3,6 +3,7 @@ import { createAdapter } from '@socket.io/redis-adapter';
 import { createApp } from './app.js';
 import { config } from './config/index.js';
 import { messagingConsumer } from './consumers/messaging.consumer.js';
+import { platformConsumer } from './consumers/platform.consumer.js';
 import { serversConsumer } from './consumers/servers.consumer.js';
 import { dependencyChecks } from './health/dependency-checks.js';
 import { createReadinessProbe } from './health/readiness.js';
@@ -96,6 +97,9 @@ const main = async (): Promise<void> => {
   // Consumidores registrados antes de start(): se aplican en cada (re)conexión.
   // El prefetch (10) lo fija RabbitMQConnection sobre el channel compartido.
   const rabbitmq = new RabbitMQConnection(config.rabbitmq.url, loggerFor('rabbitmq'));
+  await rabbitmq.addSetup(
+    platformConsumer({ db: prisma, realtime, logger: loggerFor('platform-consumer') }),
+  );
   await rabbitmq.addSetup(
     serversConsumer({
       db: prisma,
