@@ -40,14 +40,20 @@ docker compose up -d --build
 ### B. Solo este servicio, en Docker (desarrollo aislado)
 
 El `docker-compose.yml` de este repo levanta notifications con sus propias dependencias
-(PostgreSQL, RabbitMQ y Redis), sin el resto del proyecto.
+(PostgreSQL, Cassandra, RabbitMQ y Redis), sin el resto del proyecto.
 
 ```bash
 cp .env.example .env        # completar JWT_SECRET
 docker compose up -d --build
 ```
 
-- **No lo levantes junto con infra:** usan los mismos puertos (5432, 5672, 6379, 4040).
+- **No lo levantes junto con infra:** usan los mismos puertos (5432, 9042, 5672, 6379, 4040).
+- Cassandra conserva los incidentes en el volumen `cassandra_data`; el servicio espera
+  a su healthcheck antes de iniciar. El primer arranque puede tardar varios minutos.
+- `SERVERS_SERVICE_URL_DOCKER` apunta por defecto a `http://host.docker.internal:4020`.
+  Si necesitás notificaciones de canales, levantá servers en ese destino o configurá
+  su URL accesible desde Docker y el mismo `INTERNAL_SERVICE_TOKEN`. Sin servers,
+  esas notificaciones se omiten (fail-closed); la API de incidentes sigue funcionando.
 - `JWT_SECRET` es obligatorio para **cualquier** comando de este compose (también `ps`,
   `logs` o `down`): se toma del entorno o del `.env` de este repo.
 - Sin messaging ni servers no llegan eventos: sirve para probar la API, el socket y los
@@ -55,9 +61,9 @@ docker compose up -d --build
 
 ### C. Este servicio en el host (desarrollo con hot reload)
 
-Necesita PostgreSQL, RabbitMQ y Redis en `localhost`: los de infra
-(`docker compose up -d postgres rabbitmq redis` en `../discordia-infra`) o los del
-compose de este repo (`docker compose up -d postgres rabbitmq redis`).
+Necesita PostgreSQL, Cassandra, RabbitMQ y Redis en `localhost`: los de infra
+(`docker compose up -d postgres cassandra rabbitmq redis` en `../discordia-infra`) o los del
+compose de este repo (`docker compose up -d postgres cassandra rabbitmq redis`).
 
 ```bash
 nvm use
