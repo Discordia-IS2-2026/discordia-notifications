@@ -24,9 +24,17 @@ const load = (file) => import(pathToFileURL(path.resolve(__dirname, '../dist', f
   const exchange = `test.discordia.platform.${randomUUID()}`;
   const secret = process.env.JWT_SECRET;
   const userId = randomUUID();
-  const server = createApp({ readiness: async () => ({ ready: true, checks: {} }), readStates: {},
-    platform: { repository: store, jwtSecret: secret, isTokenRevoked: async () => false } });
-  const io = createSocketServer({ jwtSecret: secret, isTokenRevoked: async () => false, listServerIds: async () => [], logger });
+  const server = createApp({
+    readiness: async () => ({ ready: true, checks: {} }),
+    readStates: {},
+    platform: { repository: store, jwtSecret: secret, isTokenRevoked: async () => false },
+  });
+  const io = createSocketServer({
+    jwtSecret: secret,
+    isTokenRevoked: async () => false,
+    listServerIds: async () => [],
+    logger,
+  });
   io.attach(server);
   const publisher = new IncidentEventsPublisher(undefined, undefined, { exchange, queue });
   const connection = await connect(process.env.RABBITMQ_URL);
@@ -34,51 +42,104 @@ const load = (file) => import(pathToFileURL(path.resolve(__dirname, '../dist', f
   const eventIds = [];
   let socket, gateway, redis, incident;
   try {
-    await platformConsumer({ db: prisma, realtime: createRealtimeNotifier(io, logger), logger, queue, exchange })(channel);
-    server.listen(0, '127.0.0.1'); await once(server, 'listening');
+    await platformConsumer({
+      db: prisma,
+      realtime: createRealtimeNotifier(io, logger),
+      logger,
+      queue,
+      exchange,
+    })(channel);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     const backend = `http://127.0.0.1:${server.address().port}`;
     process.env.NOTIFICATIONS_SERVICE_URL = backend;
-    const gatewayRequire = createRequire(path.resolve(__dirname, '../../discordia-gateway/package.json'));
+    const gatewayRequire = createRequire(
+      path.resolve(__dirname, '../../discordia-gateway/package.json'),
+    );
     const { app } = gatewayRequire('./dist/app.js');
     redis = gatewayRequire('./dist/middleware/rateLimiter.js').redis;
-    gateway = app.listen(0, '127.0.0.1'); await once(gateway, 'listening');
+    gateway = app.listen(0, '127.0.0.1');
+    await once(gateway, 'listening');
     const base = `http://127.0.0.1:${gateway.address().port}`;
     const token = (rol) => jwt.sign({ sub: userId, type: 'access', rol }, secret);
     async function call(url, method = 'GET', body, rol = 'staff') {
-      return fetch(`${base}${url}`, { method, headers: { authorization: `Bearer ${token(rol)}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return fetch(`${base}${url}`, {
+        method,
+        headers: { authorization: `Bearer ${token(rol)}`, 'content-type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
     }
-    socket = connectSocket(backend, { path: SOCKET_PATH, transports: ['websocket'], auth: { token: token('user') }, autoConnect: false });
-    const ready = once(socket, 'connect', { signal: AbortSignal.timeout(5000) }); socket.connect(); await ready;
+    socket = connectSocket(backend, {
+      path: SOCKET_PATH,
+      transports: ['websocket'],
+      auth: { token: token('user') },
+      autoConnect: false,
+    });
+    const ready = once(socket, 'connect', { signal: AbortSignal.timeout(5000) });
+    socket.connect();
+    await ready;
     async function deliver() {
-      const pending = (await store.pendingIncidentNotifications()).find((item) => item.id === incident.id);
-      assert.ok(pending); eventIds.push(pending.eventId);
-      const received = once(socket, 'platform.status.updated', { signal: AbortSignal.timeout(5000) });
-      await publisher.flush(); assert.deepEqual(await received, [{}]);
+      const pending = (await store.pendingIncidentNotifications()).find(
+        (item) => item.id === incident.id,
+      );
+      assert.ok(pending);
+      eventIds.push(pending.eventId);
+      const received = once(socket, 'platform.status.updated', {
+        signal: AbortSignal.timeout(5000),
+      });
+      await publisher.flush();
+      assert.deepEqual(await received, [{}]);
     }
-    const input = { title: `Integración ${randomUUID()}`, description: 'Temporal', affectedServices: ['test'], status: 'degraded' };
+    const input = {
+      title: `Integración ${randomUUID()}`,
+      description: 'Temporal',
+      affectedServices: ['test'],
+      status: 'degraded',
+    };
     assert.equal((await call('/platform/incidents', 'POST', input, 'user')).status, 403);
-    const created = await call('/platform/incidents', 'POST', input); assert.equal(created.status, 201);
-    incident = await created.json(); await deliver();
-    assert.ok((await (await call('/platform/status', 'GET', undefined, 'user')).json()).incidents.find((item) => item.id === incident.id));
-    const resolved = await call(`/platform/incidents/${incident.id}/resolve`, 'POST'); assert.equal(resolved.status, 200);
+    const created = await call('/platform/incidents', 'POST', input);
+    assert.equal(created.status, 201);
+    incident = await created.json();
+    await deliver();
+    assert.ok(
+      (await (await call('/platform/status', 'GET', undefined, 'user')).json()).incidents.find(
+        (item) => item.id === incident.id,
+      ),
+    );
+    const resolved = await call(`/platform/incidents/${incident.id}/resolve`, 'POST');
+    assert.equal(resolved.status, 200);
     await deliver();
     const history = await (await call('/platform/incidents')).json();
     assert.ok(history.find((item) => item.id === incident.id).resolvedAt);
-    assert.equal((await call(`/platform/incidents/${incident.id}`, 'DELETE')).status, 204); await deliver();
-    assert.equal((await (await call('/platform/incidents')).json()).some((item) => item.id === incident.id), false);
+    assert.equal((await call(`/platform/incidents/${incident.id}`, 'DELETE')).status, 204);
+    await deliver();
+    assert.equal(
+      (await (await call('/platform/incidents')).json()).some((item) => item.id === incident.id),
+      false,
+    );
     console.log('Gateway proxy → notifications → Cassandra → RabbitMQ → WebSocket: OK');
   } finally {
-    socket?.disconnect(); await publisher.close();
+    socket?.disconnect();
+    await publisher.close();
     if (incident) {
       await store.deleteIncident(incident.id);
-      for (const event of await store.pendingIncidentNotifications()) if (event.id === incident.id) await store.completeIncidentNotification(event);
+      for (const event of await store.pendingIncidentNotifications())
+        if (event.id === incident.id) await store.completeIncidentNotification(event);
     }
     await store.closeIncidentStore();
-    await channel.deleteQueue(queue).catch(() => {}); await channel.deleteQueue(`${queue}.dlq`).catch(() => {}); await channel.deleteExchange(exchange).catch(() => {}); await connection.close();
+    await channel.deleteQueue(queue).catch(() => {});
+    await channel.deleteQueue(`${queue}.dlq`).catch(() => {});
+    await channel.deleteExchange(exchange).catch(() => {});
+    await connection.close();
     gateway?.closeAllConnections();
     if (gateway) await new Promise((resolve) => gateway.close(resolve));
     if (redis?.isOpen) await redis.quit();
-    server.closeAllConnections(); await io.close();
-    await prisma.processedEvent.deleteMany({ where: { eventId: { in: eventIds } } }); await disconnectPrisma();
+    server.closeAllConnections();
+    await io.close();
+    await prisma.processedEvent.deleteMany({ where: { eventId: { in: eventIds } } });
+    await disconnectPrisma();
   }
-})().catch((error) => { console.error(error); process.exit(1); });
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
