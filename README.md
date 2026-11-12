@@ -1,6 +1,6 @@
 # discordia-notifications
 
-Responsabilidad: Notificaciones in-app y push a partir de eventos de RabbitMQ, no leídas, marcado como leídas e historial. La DB solo persiste notificaciones, estado de lectura y device tokens.
+Responsabilidad: notificaciones in-app y push, estado de lectura e historial, y administración de incidentes de plataforma. Las proyecciones y device tokens se guardan en PostgreSQL; los incidentes y sus eventos pendientes, en Cassandra.
 
 **Estado:** consume eventos de `discordia-servers` y `discordia-messaging` y mantiene en
 PostgreSQL la proyección para calcular los "no leídos": membresías, última actividad por
@@ -11,7 +11,7 @@ API REST de read-states (`/read-states`), `/livez`, `/readyz`, la documentación
 los cambios de lectura (`read_state.updated`, `dm_read_state.updated`).
 
 **Stack:** Node.js 24 · TypeScript (ESM) · PostgreSQL + Prisma 7 · RabbitMQ (amqplib) ·
-Socket.IO + Redis adapter · pino.
+Socket.IO + Redis adapter · Cassandra · pino.
 
 ## Setup local
 
@@ -370,6 +370,37 @@ protection de GitHub.
 El consumidor `discordia-notifications.platform` recibe `platform.status.updated`
 desde el exchange `discordia.platform`, con el mismo `RABBITMQ_URL` ya configurado.
 Deduplica por `eventId` y avisa por el WebSocket autenticado a todos los clientes.
-Cassandra (en el gateway) sigue siendo la fuente de verdad de los incidentes.
+Cassandra, gestionada por este servicio, es la fuente de verdad de los incidentes.
 Ver los contratos de [eventos consumidos](./docs/contracts/consumed-events.md)
 y [Socket.IO](./docs/contracts/socket-events.md).
+
+## Administración de incidentes de plataforma
+
+El módulo `src/platform/` es responsable de publicar, consultar, resolver y eliminar
+incidentes, conservar su historial y publicar sus cambios en RabbitMQ. El gateway
+solo autentica y reenvía `/platform/*`; no contiene la lógica de negocio ni drivers
+de Cassandra o RabbitMQ para incidentes.
+
+Configurar `CASSANDRA_CONTACT_POINTS`, `CASSANDRA_PORT` y
+`CASSANDRA_LOCAL_DATACENTER` según [.env.example](./.env.example). Se reutiliza
+`discordia_platform.incidents`, con los mismos ids y notificaciones pendientes:
+no se necesita migrar datos ni cambiar la web o el backoffice. La cuenta de Cassandra
+debe poder crear el keyspace y crear/alterar la tabla durante la inicialización.
+El volumen de Cassandra debe conservarse para mantener los datos entre reinicios.
+
+La API recibe el JWT original y `x-user-id` del gateway; vuelve a validar firma,
+vencimiento, tipo access, identidad y revocación. Consulta de estado para cualquier
+usuario autenticado; publicación, historial, resolución y eliminación solo para staff.
+El contenido se valida antes de persistirlo. Las respuestas conservan el contrato
+anterior; errores de almacenamiento devuelven 503. `/readyz` incluye Cassandra.
+
+El publisher confirma la entrega a RabbitMQ antes de limpiar el pendiente atómico
+almacenado con el incidente. No hay polling en los clientes. Ver
+[ADR 0007](./docs/adr/ADR-0007-platform-ownership.md) y [OpenAPI](./src/docs/openapi.ts).
+
+Pruebas manuales: compilar este servicio y gateway; configurar `DATABASE_URL`,
+`JWT_SECRET`, `REDIS_URL`, `RABBITMQ_URL` y las variables `CASSANDRA_*`. Ejecutar
+`node test/incidentPersistence.cjs` y `node test/incidentRealtime.cjs`. Usan incidentes
+transitorios con limpieza; la segunda verifica HTTP a través del gateway hasta el
+WebSocket, con exchange y cola exclusivos de prueba. Para desplegar, reconstruir
+notifications y gateway juntos con la configuración de compose actualizada.

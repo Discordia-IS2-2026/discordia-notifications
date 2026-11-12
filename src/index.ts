@@ -2,6 +2,8 @@ import { createAdapter } from '@socket.io/redis-adapter';
 
 import { createApp } from './app.js';
 import { config } from './config/index.js';
+import * as incidentStore from './platform/repository.js';
+import { incidentEvents } from './platform/publisher.js';
 import { messagingConsumer } from './consumers/messaging.consumer.js';
 import { platformConsumer } from './consumers/platform.consumer.js';
 import { serversConsumer } from './consumers/servers.consumer.js';
@@ -119,17 +121,26 @@ const main = async (): Promise<void> => {
     }),
   );
   await rabbitmq.start();
+  incidentEvents.start();
 
   const readiness = createReadinessProbe(
-    dependencyChecks({
-      prisma,
-      rabbitmq,
-      redis: getRedisPubClient(),
-      serversUrl: config.servers.url,
-    }),
+    {
+      ...dependencyChecks({
+        prisma,
+        rabbitmq,
+        redis: getRedisPubClient(),
+        serversUrl: config.servers.url,
+      }),
+      cassandra: incidentStore.pingIncidentStore,
+    },
     loggerFor('readiness'),
   );
   const server = createApp({
+    platform: {
+      repository: incidentStore,
+      jwtSecret: config.jwtSecret,
+      isTokenRevoked: createRevocationCheck(getRedisPubClient(), loggerFor('platform-revocation')),
+    },
     readiness,
     readStates: createReadStatesRepository(prisma),
     realtime,
@@ -164,6 +175,8 @@ const main = async (): Promise<void> => {
       await io.close();
       // Después de cerrar los sockets: el adapter usa Redis hasta ese momento.
       await rabbitmq.close();
+      await incidentEvents.close();
+      await incidentStore.closeIncidentStore();
       // Los push en curso usan la base: antes de desconectar Prisma. Los receipts
       // de Expo pendientes se cancelan (best effort, en memoria).
       await gate.drain();

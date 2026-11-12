@@ -2,6 +2,10 @@
 
 Estado: aceptado.
 
+La ubicación de la API, Cassandra y el publisher fue actualizada por
+[ADR 0007](./ADR-0007-platform-ownership.md): ahora pertenecen al servicio de
+notificaciones. Se mantiene el protocolo de eventos de este ADR.
+
 El estado y los incidentes se almacenan en Cassandra por el gateway. La web los
 consultaba cada 15 segundos, abriendo dos ciclos independientes para el aviso y
 la pantalla de estado.

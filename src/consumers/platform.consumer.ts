@@ -11,15 +11,17 @@ export const platformConsumer = ({
   realtime,
   logger,
   queue = 'discordia-notifications.platform',
+  exchange = 'discordia.platform',
 }: {
   db: TransactionalDb;
   realtime: RealtimeNotifier;
   logger: Logger;
   queue?: string;
+  exchange?: string;
 }) =>
   createEventConsumer({
     queue,
-    exchange: 'discordia.platform',
+    exchange,
     routingKeys: ['platform.status.updated'],
     parse: parsePlatformEvent,
     process: createEventProcessor(db, projectPlatformEvent, realtime),

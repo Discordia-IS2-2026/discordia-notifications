@@ -1,6 +1,8 @@
 // Contrato OpenAPI de la API REST (mismo formato que discordia-servers/src/docs/openapi.ts).
 // Se sirve en GET /openapi.json y con Swagger UI en GET /docs.
 
+import { platformPaths, platformSchemas } from '../platform/openapi.js';
+
 const errorResponse = (description: string) => ({
   description,
   content: {
@@ -35,7 +37,7 @@ export const openapi = {
     title: 'Discordia Notifications API',
     version: '0.1.0',
     description:
-      'Estado de lectura ("no leídos") por usuario y suscripciones de notificaciones push. La identidad llega en el header x-user-id, que inyecta discordia-gateway a partir del JWT; este servicio no valida el token.',
+      'Estado de lectura, suscripciones de notificaciones e incidentes de plataforma. La identidad llega en x-user-id desde el gateway. El módulo /platform valida además el JWT original y el rol staff para las operaciones administrativas.',
   },
   servers: [{ url: '/', description: 'Servidor actual' }],
   tags: [
@@ -45,6 +47,7 @@ export const openapi = {
     { name: 'Salud' },
   ],
   paths: {
+    ...platformPaths,
     '/read-states': {
       get: {
         tags: ['Read states'],
@@ -608,6 +611,12 @@ export const openapi = {
   },
   components: {
     securitySchemes: {
+      PlatformBearer: {
+        type: 'http',
+        scheme: 'bearer',
+        bearerFormat: 'JWT',
+        description: 'Token validado nuevamente por el módulo de incidentes.',
+      },
       UserId: {
         type: 'apiKey',
         in: 'header',
@@ -617,6 +626,7 @@ export const openapi = {
       },
     },
     schemas: {
+      ...platformSchemas,
       UnreadChannels: {
         type: 'object',
         additionalProperties: false,

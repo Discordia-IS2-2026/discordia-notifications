@@ -224,7 +224,7 @@ Mensaje directo nuevo (contrato en `discordia-messaging`,
 
 # Incidentes de plataforma
 
-Origen: discordia-gateway, exchange topic durable `discordia.platform`.
+Origen: módulo de incidentes de discordia-notifications, exchange topic durable `discordia.platform`.
 Routing key: `platform.status.updated`. Cola durable con DLQ:
 `discordia-notifications.platform`. Envelope:
 
@@ -232,7 +232,7 @@ Routing key: `platform.status.updated`. Cola durable con DLQ:
 { "eventId": "UUID", "type": "platform.status.updated", "payload": {} }
 ```
 
-El gateway conserva la notificación pendiente en Cassandra hasta el publisher
+El módulo de incidentes conserva la notificación pendiente en Cassandra hasta el publisher
 confirm de RabbitMQ. Las reentregas se deduplican por `eventId` en `processed_events`.
 No hay proyección de incidentes ni copia de contenido: después del commit se emite
 una invalidación global por Socket.IO. Los eventos tardíos también invalidan;
