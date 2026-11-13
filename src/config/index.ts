@@ -19,6 +19,11 @@ export interface AppConfig {
   };
   /** Mismo secreto compartido con discordia-gateway, discordia-users y discordia-messaging. */
   jwtSecret: string;
+  cassandra: {
+    contactPoints: string[];
+    port: number;
+    localDatacenter: string;
+  };
   push: PushConfig;
   /**
    * discordia-servers, para saber quién puede ver un canal antes de notificar (ADR
@@ -137,6 +142,13 @@ export const loadConfig = (env: Env): AppConfig => ({
     url: requiredEnv(env, 'REDIS_URL'),
   },
   jwtSecret: requiredEnv(env, 'JWT_SECRET'),
+  cassandra: {
+    contactPoints: (env.CASSANDRA_CONTACT_POINTS ?? '127.0.0.1')
+      .split(',')
+      .map((host) => host.trim()),
+    port: positiveIntFromEnv(env, 'CASSANDRA_PORT', 9042),
+    localDatacenter: env.CASSANDRA_LOCAL_DATACENTER ?? 'datacenter1',
+  },
   push: loadPushConfig(env),
   servers: {
     url: env.SERVERS_SERVICE_URL || null,

@@ -338,3 +338,12 @@ socket.on('read_state.updated', (event) => {
   /* event.channelId ? marcar ese canal leído : marcar todo leído */
 });
 ```
+
+# Estado de plataforma
+
+`platform.status.updated`, payload `{}`: se envía a la room `platform:status`,
+a la que entra cada socket después de autenticar su JWT y comprobar revocación.
+Solo invalida el snapshot: el cliente consulta `GET /platform/status` para obtener
+el estado actual y los incidentes activos. También consulta al reconectar para
+recuperar eventos perdidos mientras estuvo desconectado. No habilita publicar ni
+resolver incidentes: esas operaciones siguen exigiendo rol staff en el gateway.
