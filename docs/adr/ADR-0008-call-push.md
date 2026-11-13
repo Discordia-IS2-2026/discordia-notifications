@@ -1,4 +1,4 @@
-# ADR 0006 — Push de llamada privada entrante
+# ADR 0008 — Push de llamada privada entrante
 
 - Estado: Propuesto
 - Fecha: 2026-11-06

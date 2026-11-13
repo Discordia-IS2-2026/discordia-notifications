@@ -1,6 +1,6 @@
 # discordia-notifications
 
-Responsabilidad: Notificaciones in-app y push a partir de eventos de RabbitMQ, no leídas, marcado como leídas e historial. La DB solo persiste notificaciones, estado de lectura y device tokens.
+Responsabilidad: notificaciones in-app y push, estado de lectura e historial, y administración de incidentes de plataforma. Las proyecciones y device tokens se guardan en PostgreSQL; los incidentes y sus eventos pendientes, en Cassandra.
 
 **Estado:** consume eventos de `discordia-servers` y `discordia-messaging` y mantiene en
 PostgreSQL la proyección para calcular los "no leídos": membresías, última actividad por
@@ -11,7 +11,7 @@ API REST de read-states (`/read-states`), `/livez`, `/readyz`, la documentación
 los cambios de lectura (`read_state.updated`, `dm_read_state.updated`).
 
 **Stack:** Node.js 24 · TypeScript (ESM) · PostgreSQL + Prisma 7 · RabbitMQ (amqplib) ·
-Socket.IO + Redis adapter · pino.
+Socket.IO + Redis adapter · Cassandra · pino.
 
 ## Setup local
 
@@ -40,14 +40,20 @@ docker compose up -d --build
 ### B. Solo este servicio, en Docker (desarrollo aislado)
 
 El `docker-compose.yml` de este repo levanta notifications con sus propias dependencias
-(PostgreSQL, RabbitMQ y Redis), sin el resto del proyecto.
+(PostgreSQL, Cassandra, RabbitMQ y Redis), sin el resto del proyecto.
 
 ```bash
 cp .env.example .env        # completar JWT_SECRET
 docker compose up -d --build
 ```
 
-- **No lo levantes junto con infra:** usan los mismos puertos (5432, 5672, 6379, 4040).
+- **No lo levantes junto con infra:** usan los mismos puertos (5432, 9042, 5672, 6379, 4040).
+- Cassandra conserva los incidentes en el volumen `cassandra_data`; el servicio espera
+  a su healthcheck antes de iniciar. El primer arranque puede tardar varios minutos.
+- `SERVERS_SERVICE_URL_DOCKER` apunta por defecto a `http://host.docker.internal:4020`.
+  Si necesitás notificaciones de canales, levantá servers en ese destino o configurá
+  su URL accesible desde Docker y el mismo `INTERNAL_SERVICE_TOKEN`. Sin servers,
+  esas notificaciones se omiten (fail-closed); la API de incidentes sigue funcionando.
 - `JWT_SECRET` es obligatorio para **cualquier** comando de este compose (también `ps`,
   `logs` o `down`): se toma del entorno o del `.env` de este repo.
 - Sin messaging ni servers no llegan eventos: sirve para probar la API, el socket y los
@@ -55,9 +61,9 @@ docker compose up -d --build
 
 ### C. Este servicio en el host (desarrollo con hot reload)
 
-Necesita PostgreSQL, RabbitMQ y Redis en `localhost`: los de infra
-(`docker compose up -d postgres rabbitmq redis` en `../discordia-infra`) o los del
-compose de este repo (`docker compose up -d postgres rabbitmq redis`).
+Necesita PostgreSQL, Cassandra, RabbitMQ y Redis en `localhost`: los de infra
+(`docker compose up -d postgres cassandra rabbitmq redis` en `../discordia-infra`) o los del
+compose de este repo (`docker compose up -d postgres cassandra rabbitmq redis`).
 
 ```bash
 nvm use
@@ -367,3 +373,43 @@ La configuración falla al arrancar si falta una variable requerida
 
 Para que el CI bloquee el merge hay que marcarlo como check obligatorio en la branch
 protection de GitHub.
+
+# Actualizaciones de incidentes
+
+El consumidor `discordia-notifications.platform` recibe `platform.status.updated`
+desde el exchange `discordia.platform`, con el mismo `RABBITMQ_URL` ya configurado.
+Deduplica por `eventId` y avisa por el WebSocket autenticado a todos los clientes.
+Cassandra, gestionada por este servicio, es la fuente de verdad de los incidentes.
+Ver los contratos de [eventos consumidos](./docs/contracts/consumed-events.md)
+y [Socket.IO](./docs/contracts/socket-events.md).
+
+## Administración de incidentes de plataforma
+
+El módulo `src/platform/` es responsable de publicar, consultar, resolver y eliminar
+incidentes, conservar su historial y publicar sus cambios en RabbitMQ. El gateway
+solo autentica y reenvía `/platform/*`; no contiene la lógica de negocio ni drivers
+de Cassandra o RabbitMQ para incidentes.
+
+Configurar `CASSANDRA_CONTACT_POINTS`, `CASSANDRA_PORT` y
+`CASSANDRA_LOCAL_DATACENTER` según [.env.example](./.env.example). Se reutiliza
+`discordia_platform.incidents`, con los mismos ids y notificaciones pendientes:
+no se necesita migrar datos ni cambiar la web o el backoffice. La cuenta de Cassandra
+debe poder crear el keyspace y crear/alterar la tabla durante la inicialización.
+El volumen de Cassandra debe conservarse para mantener los datos entre reinicios.
+
+La API recibe el JWT original y `x-user-id` del gateway; vuelve a validar firma,
+vencimiento, tipo access, identidad y revocación. Consulta de estado para cualquier
+usuario autenticado; publicación, historial, resolución y eliminación solo para staff.
+El contenido se valida antes de persistirlo. Las respuestas conservan el contrato
+anterior; errores de almacenamiento devuelven 503. `/readyz` incluye Cassandra.
+
+El publisher confirma la entrega a RabbitMQ antes de limpiar el pendiente atómico
+almacenado con el incidente. No hay polling en los clientes. Ver
+[ADR 0007](./docs/adr/ADR-0007-platform-ownership.md) y [OpenAPI](./src/docs/openapi.ts).
+
+Pruebas manuales: compilar este servicio y gateway; configurar `DATABASE_URL`,
+`JWT_SECRET`, `REDIS_URL`, `RABBITMQ_URL` y las variables `CASSANDRA_*`. Ejecutar
+`node test/incidentPersistence.cjs` y `node test/incidentRealtime.cjs`. Usan incidentes
+transitorios con limpieza; la segunda verifica HTTP a través del gateway hasta el
+WebSocket, con exchange y cola exclusivos de prueba. Para desplegar, reconstruir
+notifications y gateway juntos con la configuración de compose actualizada.

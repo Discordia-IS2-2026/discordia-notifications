@@ -223,6 +223,7 @@ Mensaje directo nuevo (contrato en `discordia-messaging`,
   bloqueo siguen contando como sin leer hasta que se lee la conversación (limitación
   aceptada, ver [ADR 0002](../adr/ADR-0002-dm-notifications.md)).
 
+
 ## discordia-voice
 
 Envoltura igual a la de servers (`discordia-voice/src/call-service.ts`, `publish`): los datos
@@ -263,3 +264,19 @@ Llamada privada nueva que empezó a sonar para el destinatario.
   voice cancela la llamada. Es at-least-once.
 - **Vigencia:** el notifier no manda el push si `expiresAt` ya pasó cuando le toca enviarlo
   (evento demorado o reintentos), y usa lo que le queda de timbre como TTL.
+
+# Incidentes de plataforma
+
+Origen: módulo de incidentes de discordia-notifications, exchange topic durable `discordia.platform`.
+Routing key: `platform.status.updated`. Cola durable con DLQ:
+`discordia-notifications.platform`. Envelope:
+
+```json
+{ "eventId": "UUID", "type": "platform.status.updated", "payload": {} }
+```
+
+El módulo de incidentes conserva la notificación pendiente en Cassandra hasta el publisher
+confirm de RabbitMQ. Las reentregas se deduplican por `eventId` en `processed_events`.
+No hay proyección de incidentes ni copia de contenido: después del commit se emite
+una invalidación global por Socket.IO. Los eventos tardíos también invalidan;
+los clientes recuperan el estado vigente con REST, por lo que el orden no importa.

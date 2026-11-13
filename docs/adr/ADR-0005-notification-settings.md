@@ -1,8 +1,8 @@
 # ADR 0005 — Silenciar y preferencias de notificación por canal y servidor
 
-- Estado: Propuesto
+- Estado: Aceptado (2026-11-11)
 - Fecha: 2026-10-26
-- Autores: (completar)
+- Autores: Luka Thaiel Araujo (Propuesto e implementación)
 - Repos afectados: `discordia-notifications`, `discordia-servers` (endpoint interno de
   visibilidad), `discordia-gateway` (ruta `/notification-settings`), `discordia-web`
   (core y UI), `discordia-mobile`

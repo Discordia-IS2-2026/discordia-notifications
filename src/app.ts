@@ -16,10 +16,13 @@ import { ReadStatesController } from './read-states/read-states.controller.js';
 import type { HistoryOptions } from './read-states/read-states.controller.js';
 import type { ReadStatesRepository } from './read-states/read-states.repository.js';
 import type { RealtimeNotifier } from './realtime/notifier.js';
+import { PlatformController } from './platform/controller.js';
+import type { PlatformDependencies } from './platform/controller.js';
 
 const logger = loggerFor('http');
 
 export interface AppDependencies {
+  platform?: PlatformDependencies;
   readiness: ReadinessProbe;
   readStates: ReadStatesRepository;
   /** Emite read_state.updated después de cada ack; sin él, no emite. */
@@ -41,6 +44,7 @@ export interface AppDependencies {
  * a este mismo servidor en src/realtime/socket-server.ts y atiende su propio path.
  */
 export const createApp = ({
+  platform,
   readiness,
   readStates,
   realtime,
@@ -48,6 +52,7 @@ export const createApp = ({
   push,
   notificationSettings,
 }: AppDependencies): http.Server => {
+  const platformController = platform ? new PlatformController(platform) : null;
   const readStatesController = new ReadStatesController(readStates, realtime, history);
   const pushController = push ? new PushController(push.repository, push.vapidPublicKey) : null;
   const settingsController = notificationSettings
@@ -60,6 +65,7 @@ export const createApp = ({
 
       // /docs, /openapi.json, /livez y /readyz no requieren x-user-id.
       if (await serveDocs(req, res, pathname)) return;
+      if (platformController && (await platformController.handle(req, res, pathname))) return;
 
       if (/^\/read-states\/?$/.test(pathname)) {
         await readStatesController.list(req, res);

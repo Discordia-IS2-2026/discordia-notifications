@@ -12,6 +12,13 @@ const id = z.guid();
 // ISO 8601 con zona (Z u offset), como lo emiten Date#toISOString() en ambos servicios.
 const timestamp = z.iso.datetime({ offset: true }).transform((value) => new Date(value));
 
+export const platformStatusUpdatedSchema = z.object({
+  eventId: id,
+  type: z.literal('platform.status.updated'),
+  payload: z.object({}),
+});
+export type PlatformStatusUpdatedEvent = z.infer<typeof platformStatusUpdatedSchema>;
+
 // --- discordia-servers: { ...payload, eventId, type, occurredAt, payload: {...} } ---
 // Los datos de negocio se leen SIEMPRE de `payload`; eventId y type, de la raíz.
 
