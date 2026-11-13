@@ -1,6 +1,6 @@
 # discordia-notifications
 
-Responsabilidad: Notificaciones in-app y push a partir de eventos de RabbitMQ, no leídas, marcado como leídas e historial. La DB solo persiste notificaciones, estado de lectura y device tokens.
+Responsabilidad: notificaciones in-app y push, estado de lectura e historial, y administración de incidentes de plataforma. Las proyecciones y device tokens se guardan en PostgreSQL; los incidentes y sus eventos pendientes, en Cassandra.
 
 **Estado:** consume eventos de `discordia-servers` y `discordia-messaging` y mantiene en
 PostgreSQL la proyección para calcular los "no leídos": membresías, última actividad por
@@ -11,7 +11,7 @@ API REST de read-states (`/read-states`), `/livez`, `/readyz`, la documentación
 los cambios de lectura (`read_state.updated`, `dm_read_state.updated`).
 
 **Stack:** Node.js 24 · TypeScript (ESM) · PostgreSQL + Prisma 7 · RabbitMQ (amqplib) ·
-Socket.IO + Redis adapter · pino.
+Socket.IO + Redis adapter · Cassandra · pino.
 
 ## Setup local
 
@@ -40,14 +40,20 @@ docker compose up -d --build
 ### B. Solo este servicio, en Docker (desarrollo aislado)
 
 El `docker-compose.yml` de este repo levanta notifications con sus propias dependencias
-(PostgreSQL, RabbitMQ y Redis), sin el resto del proyecto.
+(PostgreSQL, Cassandra, RabbitMQ y Redis), sin el resto del proyecto.
 
 ```bash
 cp .env.example .env        # completar JWT_SECRET
 docker compose up -d --build
 ```
 
-- **No lo levantes junto con infra:** usan los mismos puertos (5432, 5672, 6379, 4040).
+- **No lo levantes junto con infra:** usan los mismos puertos (5432, 9042, 5672, 6379, 4040).
+- Cassandra conserva los incidentes en el volumen `cassandra_data`; el servicio espera
+  a su healthcheck antes de iniciar. El primer arranque puede tardar varios minutos.
+- `SERVERS_SERVICE_URL_DOCKER` apunta por defecto a `http://host.docker.internal:4020`.
+  Si necesitás notificaciones de canales, levantá servers en ese destino o configurá
+  su URL accesible desde Docker y el mismo `INTERNAL_SERVICE_TOKEN`. Sin servers,
+  esas notificaciones se omiten (fail-closed); la API de incidentes sigue funcionando.
 - `JWT_SECRET` es obligatorio para **cualquier** comando de este compose (también `ps`,
   `logs` o `down`): se toma del entorno o del `.env` de este repo.
 - Sin messaging ni servers no llegan eventos: sirve para probar la API, el socket y los
@@ -55,9 +61,9 @@ docker compose up -d --build
 
 ### C. Este servicio en el host (desarrollo con hot reload)
 
-Necesita PostgreSQL, RabbitMQ y Redis en `localhost`: los de infra
-(`docker compose up -d postgres rabbitmq redis` en `../discordia-infra`) o los del
-compose de este repo (`docker compose up -d postgres rabbitmq redis`).
+Necesita PostgreSQL, Cassandra, RabbitMQ y Redis en `localhost`: los de infra
+(`docker compose up -d postgres cassandra rabbitmq redis` en `../discordia-infra`) o los del
+compose de este repo (`docker compose up -d postgres cassandra rabbitmq redis`).
 
 ```bash
 nvm use
@@ -80,7 +86,8 @@ curl -i http://localhost:4040/readyz   # 200 {"status":"ready","checks":{...}}
 ```
 
 `/readyz` responde `503 {"status":"not ready","checks":{"redis":"unavailable",...}}`
-indicando qué dependencia falla. `/livez` nunca consulta dependencias.
+indicando qué dependencia falla. `servers_url` no llama a servers: solo exige que
+`SERVERS_SERVICE_URL` esté configurada (ADR 0005). `/livez` nunca consulta dependencias.
 
 ## API REST: read-states
 
@@ -146,13 +153,15 @@ Web Push (VAPID) para menciones y DMs. Decisiones en
 [`docs/contracts/push-notifications.md`](docs/contracts/push-notifications.md). Misma
 identidad (`x-user-id`) y errores que read-states.
 
-| Endpoint                     | Qué hace                                                                                                                                                        |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /push/vapid-public-key` | `{ "publicKey" }` para `pushManager.subscribe({ applicationServerKey })`. 404 si el push está deshabilitado                                                     |
-| `POST /push/subscriptions`   | Body `PushSubscription.toJSON()`: `{ "endpoint", "keys": { "p256dh", "auth" } }`. Upsert por endpoint (si era de otro usuario, pasa al actual). Solo https. 204 |
-| `DELETE /push/subscriptions` | Body `{ "endpoint" }`. Borra la suscripción solo si es del usuario. Idempotente: 204                                                                            |
-| `GET /push/preferences`      | `{ "enabled": true \| false }` (true por defecto)                                                                                                               |
-| `PUT /push/preferences`      | Body `{ "enabled": false }`: no se manda ningún push. No cambia los no leídos ni los eventos de Socket.IO. Responde el valor guardado                           |
+| Endpoint                     | Qué hace                                                                                                                                                                     |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /push/vapid-public-key` | `{ "publicKey" }` para `pushManager.subscribe({ applicationServerKey })`. 404 si el push está deshabilitado                                                                  |
+| `POST /push/subscriptions`   | Body `PushSubscription.toJSON()`: `{ "endpoint", "keys": { "p256dh", "auth" } }`. Upsert por endpoint (si era de otro usuario, pasa al actual). Solo https. 204              |
+| `DELETE /push/subscriptions` | Body `{ "endpoint" }`. Borra la suscripción solo si es del usuario. Idempotente: 204                                                                                         |
+| `POST /push/devices`         | Body `{ "token": "ExponentPushToken[...]", "platform": "android" \| "ios" }`: dispositivo mobile (Expo Push). Upsert por token (si era de otro usuario, pasa al actual). 204 |
+| `DELETE /push/devices`       | Body `{ "token" }`. Borra el dispositivo solo si es del usuario. Idempotente: 204                                                                                            |
+| `GET /push/preferences`      | `{ "enabled": true \| false }` (true por defecto)                                                                                                                            |
+| `PUT /push/preferences`      | Body `{ "enabled": false }`: no se manda ningún push. No cambia los no leídos ni los eventos de Socket.IO. Responde el valor guardado                                        |
 
 Cuándo se manda: después del commit de un `message.created` (un push por mención
 guardada en `mentions`) o de un `dm.created` (uno al destinatario, por la fila en
@@ -167,13 +176,43 @@ suscripción; 400/413 (y otros 4xx) se loguean sin reintentar; 429, 5xx y timeou
 reintentan 2 veces (1 s y 2 s) y después se loguea un warn. Nunca bloquea ni hace fallar
 el procesamiento del evento. Logs solo con ids, nunca el endpoint ni las claves.
 
-Sin `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` y `VAPID_SUBJECT` el push queda
-deshabilitado (warn al arrancar): no se manda nada, pero suscripciones y preferencias
-siguen andando. `/readyz` no depende de esto. Para generarlas:
+Dispositivos mobile (Expo Push): un envío batch por efecto a la API de Expo (lotes de
+100), con el mismo título y cuerpo y `data` solo con ids para el deep link.
+`DeviceNotRegistered` (en el ticket o en el receipt, pedido ~15 min después, en memoria)
+borra el dispositivo. Mismos reintentos que web. Ver el anexo del ADR 0003.
+
+Sin `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` y `VAPID_SUBJECT` el push web queda
+deshabilitado (warn al arrancar): no se manda nada a los navegadores, pero suscripciones,
+preferencias y el push a dispositivos mobile siguen andando. `/readyz` no depende de esto.
+Para generarlas:
 
 ```bash
 npx web-push generate-vapid-keys   # Public Key -> VAPID_PUBLIC_KEY, Private Key -> VAPID_PRIVATE_KEY
 ```
+
+## API REST: preferencias de notificación
+
+Silenciar (#64) y nivel por canal o servidor (#65). Decisiones en
+[ADR 0005](docs/adr/ADR-0005-notification-settings.md). Misma identidad y errores que el
+resto. Solo cambian la notificación destacada y el push: los no leídos y el contador de
+menciones siguen igual.
+
+| Endpoint                                                  | Qué hace                                                                                                         |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `GET /notification-settings`                              | `{ servers: [{ serverId, level, muted }], channels: [{ serverId, channelId, level, muted }] }`, solo las propias |
+| `GET /notification-settings/effective?serverId&channelId` | `{ serverId, channelId, level, muted, source }`: nivel efectivo y de dónde sale                                  |
+| `PUT /notification-settings/servers/{serverId}`           | Body `{ "level": "all" \| "mentions" \| "none" \| null, "muted": bool }`. Miembro activo. 200                    |
+| `DELETE /notification-settings/servers/{serverId}`        | Vuelve al default. 204                                                                                           |
+| `PUT /notification-settings/channels/{channelId}`         | Body `{ "serverId", "level", "muted" }`. Miembro activo; el canal, si es conocido, de ese servidor. 200          |
+| `DELETE /notification-settings/channels/{channelId}`      | Vuelve a heredar del servidor. 204                                                                               |
+
+Regla: servidor silenciado → nada (absoluto); si no, canal silenciado → nada; si no, el
+nivel del canal, el del servidor o `mentions` (default). `all` avisa cada mensaje
+(`channel.notification` + push), `mentions` solo menciones (`@everyone` y roles incluidos)
+y `none` nada. Antes de avisar se pregunta a discordia-servers quién puede ver el canal
+(caché de 45 s, reintentos y circuit breaker); si no responde, no se avisa (fail-closed).
+`level: null` y `muted: false` borra la preferencia. Cada cambio emite
+`notification_settings.updated` a los sockets del usuario.
 
 ## Socket.IO
 
@@ -240,6 +279,8 @@ socket.on('dm_read_state.updated', (event) => console.log('dm read', event));
   - `discordia-notifications.messaging` ← `discordia.messaging`: `message.created` y
     `dm.created`. No se enlazan `dm.updated`, `dm.deleted` ni `dm.reaction.*`: traen el
     contenido del mensaje.
+  - `discordia-notifications.voice` ← `discordia.voice`: `call.incoming` (push de llamada
+    privada entrante con la app cerrada). No se enlazan `call.accepted` ni `call.ended`.
 - Cada evento se aplica en una transacción junto con su `eventId` en `processed_events`
   (idempotencia), y se ackea después del commit. Los eventos inválidos van directo a la
   DLQ. Los fallos transitorios se reintentan 3 veces con backoff y después van a la DLQ.
@@ -286,10 +327,19 @@ retrocede.
 | `NODE_ENV`                    | no        | `development`         |                                                             |
 | `RABBITMQ_MESSAGING_EXCHANGE` | no        | `discordia.messaging` | Exchange de eventos de messaging                            |
 | `RABBITMQ_SERVERS_EXCHANGE`   | no        | `discordia.servers`   | Exchange de eventos de servers                              |
+| `RABBITMQ_VOICE_EXCHANGE`     | no        | `discordia.voice`     | Exchange de eventos de voice (llamadas privadas)            |
 | `NOTIFICATION_HISTORY_DAYS`   | no        | `30`                  | Ventana del centro de notificaciones, en días (entero >= 1) |
 | `VAPID_PUBLIC_KEY`            | no        |                       | Clave pública VAPID. Sin las tres, push deshabilitado       |
 | `VAPID_PRIVATE_KEY`           | no        |                       | Clave privada VAPID (secreto)                               |
 | `VAPID_SUBJECT`               | no        |                       | Contacto del servicio: `mailto:...` (o `https:`)            |
+| `EXPO_ACCESS_TOKEN`           | no        |                       | Access token de Expo (secreto). Solo con seguridad de push  |
+| `SERVERS_SERVICE_URL`         | no\*      |                       | discordia-servers (visibilidad de canales, ADR 0005)        |
+| `INTERNAL_SERVICE_TOKEN`      | no        |                       | Token entre servicios (`x-internal-token`) hacia servers    |
+
+\* Sin `SERVERS_SERVICE_URL` el servicio arranca, pero no manda notificaciones destacadas
+ni push de mensajes de canal (fail-closed), `/readyz` responde no-ready
+(`servers_url: unavailable`) y cada notificación bloqueada deja un warn (uno por canal
+por minuto). En los compose de discordia-infra va `http://servers:4020`.
 
 La configuración falla al arrancar si falta una variable requerida
 (`src/config/index.ts`). Nunca commitear `.env`; solo `.env.example`.
@@ -323,3 +373,43 @@ La configuración falla al arrancar si falta una variable requerida
 
 Para que el CI bloquee el merge hay que marcarlo como check obligatorio en la branch
 protection de GitHub.
+
+# Actualizaciones de incidentes
+
+El consumidor `discordia-notifications.platform` recibe `platform.status.updated`
+desde el exchange `discordia.platform`, con el mismo `RABBITMQ_URL` ya configurado.
+Deduplica por `eventId` y avisa por el WebSocket autenticado a todos los clientes.
+Cassandra, gestionada por este servicio, es la fuente de verdad de los incidentes.
+Ver los contratos de [eventos consumidos](./docs/contracts/consumed-events.md)
+y [Socket.IO](./docs/contracts/socket-events.md).
+
+## Administración de incidentes de plataforma
+
+El módulo `src/platform/` es responsable de publicar, consultar, resolver y eliminar
+incidentes, conservar su historial y publicar sus cambios en RabbitMQ. El gateway
+solo autentica y reenvía `/platform/*`; no contiene la lógica de negocio ni drivers
+de Cassandra o RabbitMQ para incidentes.
+
+Configurar `CASSANDRA_CONTACT_POINTS`, `CASSANDRA_PORT` y
+`CASSANDRA_LOCAL_DATACENTER` según [.env.example](./.env.example). Se reutiliza
+`discordia_platform.incidents`, con los mismos ids y notificaciones pendientes:
+no se necesita migrar datos ni cambiar la web o el backoffice. La cuenta de Cassandra
+debe poder crear el keyspace y crear/alterar la tabla durante la inicialización.
+El volumen de Cassandra debe conservarse para mantener los datos entre reinicios.
+
+La API recibe el JWT original y `x-user-id` del gateway; vuelve a validar firma,
+vencimiento, tipo access, identidad y revocación. Consulta de estado para cualquier
+usuario autenticado; publicación, historial, resolución y eliminación solo para staff.
+El contenido se valida antes de persistirlo. Las respuestas conservan el contrato
+anterior; errores de almacenamiento devuelven 503. `/readyz` incluye Cassandra.
+
+El publisher confirma la entrega a RabbitMQ antes de limpiar el pendiente atómico
+almacenado con el incidente. No hay polling en los clientes. Ver
+[ADR 0007](./docs/adr/ADR-0007-platform-ownership.md) y [OpenAPI](./src/docs/openapi.ts).
+
+Pruebas manuales: compilar este servicio y gateway; configurar `DATABASE_URL`,
+`JWT_SECRET`, `REDIS_URL`, `RABBITMQ_URL` y las variables `CASSANDRA_*`. Ejecutar
+`node test/incidentPersistence.cjs` y `node test/incidentRealtime.cjs`. Usan incidentes
+transitorios con limpieza; la segunda verifica HTTP a través del gateway hasta el
+WebSocket, con exchange y cola exclusivos de prueba. Para desplegar, reconstruir
+notifications y gateway juntos con la configuración de compose actualizada.

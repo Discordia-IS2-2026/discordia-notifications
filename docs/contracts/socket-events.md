@@ -42,6 +42,7 @@ Errores de handshake (`connect_error`, `error.message`):
   - `server.deleted`: se emite `server.deleted` a `server:{serverId}` y después todos
     los sockets salen de esa room.
   - `server.suspended` / `server.reactivated`: los sockets **siguen** en la room.
+  - `server.updated`: se emite `server.updated` a `server:{serverId}`; no mueve rooms.
 - **Varias instancias:** las rooms y los emits pasan por el redis-adapter (key
   `discordia-notifications`), así que alcanzan a los sockets de todas las instancias.
 
@@ -92,7 +93,14 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
 - **Qué es:** el **aviso** de la notificación destacada. El resaltado del mensaje en el
   canal ya lo resuelve el cliente con el evento `message.created` de
   `discordia-messaging` (que lleva `mentions`); este evento solo avisa "te mencionaron".
-- **Datos:** ids y el `createdAt` del mensaje (no el momento del aviso), nunca contenido.
+- **Datos:** ids, el `createdAt` del mensaje (no el momento del aviso) y `notify`,
+  nunca contenido.
+- **`notify`** ([ADR 0005](../adr/ADR-0005-notification-settings.md)): si se muestra como
+  notificación destacada (toast, banner). Es `false` si el canal o el servidor están
+  silenciados, si el nivel efectivo es `none`, si el usuario no puede ver el canal
+  (`VIEW_CHANNEL`) o si no se pudo saber (servers caído, fail-closed). El evento se emite
+  **igual**: alimenta el contador de menciones. El cliente no muestra el aviso con
+  `notify: false`. Un cliente viejo que no conoce el campo lo trata como `true`.
 
 ```json
 {
@@ -100,7 +108,8 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
   "channelId": "uuid",
   "messageId": "timeuuid",
   "authorId": "uuid",
-  "createdAt": "2026-09-30T12:00:00.000Z"
+  "createdAt": "2026-09-30T12:00:00.000Z",
+  "notify": true
 }
 ```
 
@@ -112,6 +121,43 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
   desconectados. Lo que se perdió se recupera al (re)conectar con `GET /read-states`,
   que trae el `mentionCount` de cada canal (ver
   [ADR 0001](../adr/ADR-0001-menciones-persistidas.md)).
+
+### `channel.notification`
+
+- **Room:** `user:{userId}`.
+- **Cuándo:** después del commit de un `message.created` que avanzó un canal vivo, a cada
+  miembro con nivel efectivo `all` en ese canal que lo puede ver, salvo el autor y salvo
+  quien ya recibe un `mention.received` por el mismo mensaje (una sola notificación).
+- **Qué es:** el aviso destacado de "mensaje nuevo" del nivel `all` (#65). No va al
+  historial del centro de notificaciones ni cambia los no leídos (eso es `channel.activity`).
+- **Datos:** solo ids y el `createdAt` del mensaje.
+
+```json
+{
+  "serverId": "uuid",
+  "channelId": "uuid",
+  "messageId": "timeuuid",
+  "authorId": "uuid",
+  "createdAt": "2026-09-30T12:00:00.000Z"
+}
+```
+
+### `notification_settings.updated`
+
+- **Room:** `user:{userId}`: las otras pestañas y dispositivos del usuario.
+- **Cuándo:** después de un `PUT` o `DELETE` en `/notification-settings/…`.
+- **Datos:** la preferencia tal como quedó. `level: null` y `muted: false` es "sin
+  configurar" (se borró: hereda).
+
+```json
+{
+  "scopeType": "channel",
+  "scopeId": "uuid",
+  "serverId": "uuid",
+  "level": "all",
+  "muted": false
+}
+```
 
 ### `read_state.updated`
 
@@ -205,6 +251,31 @@ una conversación como canal.
 { "serverId": "uuid" }
 ```
 
+### `server.updated`
+
+- **Room:** `server:{serverId}`, así que llega a todos los miembros conectados del
+  servidor (aunque no lo tengan abierto) y a nadie más.
+- **Cuándo:** después del commit de un `server.updated` de discordia-servers (SCRUM-53:
+  el owner o un administrador editó nombre, ícono o banner) que se aplicó: no si el
+  `eventId` ya estaba procesado, ni si su `updatedAt` no es posterior al último
+  reemitido para ese servidor, ni si el servidor ya se borró.
+- **Uso:** el cliente reemplaza `name`, `iconUrl` y `bannerUrl` del servidor en su lista
+  (rail, encabezado, banner) sin pedir `GET /servers/me`. Trae el estado vigente
+  completo, no solo lo que cambió. `null` en `iconUrl` o `bannerUrl` significa sin
+  imagen. Conviene ignorarlo si `updatedAt` no es posterior al que ya tiene (por ejemplo,
+  si `GET /servers/me` ya trajo uno más nuevo). Si el socket estaba caído, el cambio se
+  ve en el próximo `GET /servers/me`.
+
+```json
+{
+  "serverId": "uuid",
+  "name": "Nuevo nombre",
+  "iconUrl": "https://discordia-api.duckdns.org/discordia-media/server_icon/uuid.png",
+  "bannerUrl": null,
+  "updatedAt": "2026-10-29T15:00:00.000Z"
+}
+```
+
 ### `server.deleted`
 
 - **Room:** `server:{serverId}`.
@@ -216,6 +287,23 @@ una conversación como canal.
 
 ```json
 { "serverId": "uuid" }
+```
+
+### `report.created` y `report.resolved`
+
+- **Room:** `user:{userId}` de cada moderador del servidor (owner y roles con permiso
+  para revisar reportes, según discordia-servers). Un miembro común nunca los recibe.
+- **Cuándo:** después del commit del evento homónimo de discordia-servers: un miembro
+  reportó un mensaje o un usuario, o un moderador cerró un reporte.
+- **Uso:** con `report.created` el cliente avisa al moderador conectado y recarga la
+  lista de pendientes si la tiene abierta; con `report.resolved` saca ese reporte de
+  la lista. Solo ids: el detalle (motivo, texto) se pide con
+  `GET /servers/{serverId}/reports`. Si el socket estaba caído, la lista se ve
+  completa en el próximo GET.
+
+```json
+{ "serverId": "uuid", "reportId": "uuid", "targetType": "MESSAGE", "createdAt": "2026-10-31T12:00:00.000Z" }
+{ "serverId": "uuid", "reportId": "uuid", "status": "DISMISSED", "resolvedBy": "uuid", "resolvedAt": "2026-10-31T13:00:00.000Z" }
 ```
 
 ## Garantías
@@ -250,3 +338,12 @@ socket.on('read_state.updated', (event) => {
   /* event.channelId ? marcar ese canal leído : marcar todo leído */
 });
 ```
+
+# Estado de plataforma
+
+`platform.status.updated`, payload `{}`: se envía a la room `platform:status`,
+a la que entra cada socket después de autenticar su JWT y comprobar revocación.
+Solo invalida el snapshot: el cliente consulta `GET /platform/status` para obtener
+el estado actual y los incidentes activos. También consulta al reconectar para
+recuperar eventos perdidos mientras estuvo desconectado. No habilita publicar ni
+resolver incidentes: esas operaciones siguen exigiendo rol staff en el gateway.

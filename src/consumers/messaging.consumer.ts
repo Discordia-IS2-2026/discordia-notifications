@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import { parseMessagingEvent } from '../events/parse.js';
 import type { MessagingEvent } from '../events/schemas.js';
 import type { ChannelSetup } from '../infra/rabbitmq/connection.js';
+import type { NotificationGate } from '../notification-settings/notification-gate.js';
 import type { PushNotifier } from '../push/notifier.js';
 import type { RealtimeNotifier } from '../realtime/notifier.js';
 import { createEventConsumer } from './event-consumer.js';
@@ -24,6 +25,11 @@ export interface MessagingConsumerOptions {
   realtime?: RealtimeNotifier;
   /** Push de menciones y DMs después del commit; sin él, no manda. */
   push?: PushNotifier;
+  /**
+   * Decide las notificaciones destacadas de los mensajes de canal (preferencias y
+   * visibilidad, ADR 0005). Sin él se publican en el acto, como si todos vieran el canal.
+   */
+  gate?: NotificationGate;
   /** Solo para tests: una cola propia para no competir con el servicio corriendo. */
   queue?: string;
   retry?: RetryPolicy;
@@ -39,6 +45,7 @@ export const messagingConsumer = ({
   logger,
   realtime,
   push,
+  gate,
   queue = MESSAGING_QUEUE,
   retry,
 }: MessagingConsumerOptions): ChannelSetup =>
@@ -47,7 +54,7 @@ export const messagingConsumer = ({
     exchange,
     routingKeys: MESSAGING_ROUTING_KEYS,
     parse: parseMessagingEvent,
-    process: createEventProcessor(db, projectMessagingEvent, realtime, push),
+    process: createEventProcessor(db, projectMessagingEvent, realtime, push, gate),
     logger,
     retry,
   });

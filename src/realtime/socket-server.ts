@@ -5,7 +5,7 @@ import type { ServerOptions, Socket } from 'socket.io';
 
 import type { ServerMembershipLookup } from './memberships.js';
 import type { RevocationCheck } from './revocation.js';
-import { serverRoom, userRoom } from './rooms.js';
+import { PLATFORM_STATUS_ROOM, serverRoom, userRoom } from './rooms.js';
 
 /** Path propio para convivir con el Socket.IO de messaging detrás del mismo gateway. */
 export const SOCKET_PATH = '/notifications/socket.io';
@@ -121,7 +121,7 @@ export const createSocketServer = ({
 
     socket.data.userId = userId;
     socket.data.serverCount = serverIds.length;
-    socket.join([userRoom(userId), ...serverIds.map(serverRoom)]);
+    socket.join([userRoom(userId), ...serverIds.map(serverRoom), PLATFORM_STATUS_ROOM]);
   };
 
   io.use((socket, next) => {

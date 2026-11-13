@@ -2,9 +2,10 @@ import { setTimeout as sleepFor } from 'node:timers/promises';
 
 import type { Logger } from 'pino';
 
-import { buildPushPayload } from './payload.js';
+import type { ExpoPushSender } from './expo-push-sender.js';
+import { buildExpoPushData, buildPushPayload } from './payload.js';
 import type { PushEffect } from './payload.js';
-import type { PushRepository, PushTarget } from './push.repository.js';
+import type { ExpoPushTarget, PushRepository, WebPushTarget } from './push.repository.js';
 import { pushErrorStatus } from './web-push-sender.js';
 import type { PushSender } from './web-push-sender.js';
 
@@ -24,14 +25,19 @@ export interface PushNotifier {
 export interface PushNotifierOptions {
   repository: Pick<
     PushRepository,
-    'listTargets' | 'deleteTarget' | 'unreadMentions' | 'unreadDirectMessages'
+    'listTargets' | 'deleteTarget' | 'unreadMentions' | 'unreadDirectMessages' | 'channelUnread'
   >;
-  sender: PushSender;
+  /** Web Push. null si falta VAPID: los navegadores no reciben nada, los dispositivos sí. */
+  sender: PushSender | null;
+  /** Expo Push (dispositivos mobile). null o ausente: los dispositivos no reciben nada. */
+  expo?: ExpoPushSender | null;
   logger: Logger;
   /** Cuánto guarda el push service el aviso si el dispositivo está offline. */
   ttlSeconds?: number;
+  /** Reloj en ms (tests). Decide si una llamada todavía suena y cuánto vale su TTL. */
+  now?: () => number;
   timeoutMs?: number;
-  /** Envíos simultáneos como máximo, entre todos los usuarios. */
+  /** Envíos web simultáneos como máximo, entre todos los usuarios (no limita a Expo). */
   concurrency?: number;
   /** Espera antes de cada reintento de un error transitorio (su largo = reintentos). */
   retryDelaysMs?: readonly number[];
@@ -74,8 +80,10 @@ const createLimiter = (limit: number) => {
 export const createPushNotifier = ({
   repository,
   sender,
+  expo = null,
   logger,
   ttlSeconds = DEFAULT_TTL_SECONDS,
+  now = () => Date.now(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
   concurrency = DEFAULT_CONCURRENCY,
   retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
@@ -84,13 +92,19 @@ export const createPushNotifier = ({
   const limit = createLimiter(concurrency);
   const inFlight = new Set<Promise<void>>();
 
-  /** Un envío a una suscripción, con reintentos solo para errores transitorios. */
-  const sendTo = async (effect: PushEffect, target: PushTarget, payload: string) => {
+  /** Un envío a una suscripción web, con reintentos solo para errores transitorios. */
+  const sendTo = async (
+    sender: PushSender,
+    effect: PushEffect,
+    target: WebPushTarget,
+    payload: string,
+    ttl: number,
+  ) => {
     // Solo ids en los logs: nunca el endpoint ni las claves.
     const ids = { type: effect.type, userId: effect.userId, subscriptionId: target.id };
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await limit(() => sender.send(target, payload, { ttl: ttlSeconds, timeoutMs }));
+        await limit(() => sender.send(target, payload, { ttl, timeoutMs }));
         logger.debug({ ...ids, attempts: attempt + 1 }, 'push sent');
         return;
       } catch (error) {
@@ -126,18 +140,66 @@ export const createPushNotifier = ({
       logger.debug({ type: effect.type, userId: effect.userId }, 'push skipped: no targets');
       return;
     }
+    // Una llamada no tiene conteo: vale mientras suena. Si ya venció (el evento se demoró
+    // en la cola o en los reintentos) no se manda, y el TTL es lo que le queda de timbre:
+    // un push que llega después de cortada la llamada solo confunde.
+    let ttl = ttlSeconds;
+    if (effect.type === 'call') {
+      const remainingMs = Date.parse(effect.expiresAt) - now();
+      if (!(remainingMs > 0)) {
+        logger.debug({ type: effect.type, userId: effect.userId }, 'push skipped: call expired');
+        return;
+      }
+      ttl = Math.max(1, Math.min(ttlSeconds, Math.ceil(remainingMs / 1000)));
+    }
     // El conteo actual, ya commiteado: si el usuario lo leyó antes de llegar
     // acá (0), no hay nada que avisar.
     const count =
-      effect.type === 'mention'
-        ? await repository.unreadMentions(effect.userId, effect.channelId)
-        : await repository.unreadDirectMessages(effect.userId, effect.conversationId);
+      effect.type === 'call'
+        ? 1
+        : effect.type === 'mention'
+          ? await repository.unreadMentions(effect.userId, effect.channelId)
+          : effect.type === 'message'
+            ? Number(await repository.channelUnread(effect.userId, effect.channelId))
+            : await repository.unreadDirectMessages(effect.userId, effect.conversationId);
     if (count === 0) {
       logger.debug({ type: effect.type, userId: effect.userId }, 'push skipped: already read');
       return;
     }
-    const payload = JSON.stringify(buildPushPayload(effect, count));
-    await Promise.all(targets.map((target) => sendTo(effect, target, payload)));
+    const payload = buildPushPayload(effect, count);
+    const ids = { type: effect.type, userId: effect.userId };
+    const browsers = targets.filter((target): target is WebPushTarget => target.kind === 'web');
+    const devices = targets.filter((target): target is ExpoPushTarget => target.kind === 'expo');
+    const sends: Array<Promise<void>> = [];
+
+    if (browsers.length > 0) {
+      if (sender) {
+        const serialized = JSON.stringify(payload);
+        sends.push(...browsers.map((target) => sendTo(sender, effect, target, serialized, ttl)));
+      } else {
+        logger.debug(
+          { ...ids, targets: browsers.length },
+          'web push skipped: VAPID not configured',
+        );
+      }
+    }
+    // Los dispositivos van en un solo envío batch por efecto, fuera del límite de
+    // concurrencia de web. Mismo título y cuerpo; `data` solo con ids (sin la url web).
+    if (devices.length > 0) {
+      if (expo) {
+        sends.push(
+          expo.send(devices, {
+            title: payload.title,
+            body: payload.body,
+            data: buildExpoPushData(effect),
+            ...(effect.type === 'call' ? { ttl } : {}),
+          }),
+        );
+      } else {
+        logger.debug({ ...ids, targets: devices.length }, 'expo push skipped: not configured');
+      }
+    }
+    await Promise.all(sends);
   };
 
   const track = (effect: PushEffect): void => {
@@ -169,7 +231,7 @@ export const createPushNotifier = ({
   };
 };
 
-/** Push deshabilitado (sin VAPID) y tests que no lo usan: no manda nada. */
+/** Tests y usos sin push: no manda nada. */
 export const noopPushNotifier: PushNotifier = {
   publish: () => undefined,
   drain: async () => undefined,

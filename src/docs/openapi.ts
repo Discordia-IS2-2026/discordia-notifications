@@ -1,6 +1,8 @@
 // Contrato OpenAPI de la API REST (mismo formato que discordia-servers/src/docs/openapi.ts).
 // Se sirve en GET /openapi.json y con Swagger UI en GET /docs.
 
+import { platformPaths, platformSchemas } from '../platform/openapi.js';
+
 const errorResponse = (description: string) => ({
   description,
   content: {
@@ -35,11 +37,17 @@ export const openapi = {
     title: 'Discordia Notifications API',
     version: '0.1.0',
     description:
-      'Estado de lectura ("no leídos") por usuario y suscripciones de notificaciones push. La identidad llega en el header x-user-id, que inyecta discordia-gateway a partir del JWT; este servicio no valida el token.',
+      'Estado de lectura, suscripciones de notificaciones e incidentes de plataforma. La identidad llega en x-user-id desde el gateway. El módulo /platform valida además el JWT original y el rol staff para las operaciones administrativas.',
   },
   servers: [{ url: '/', description: 'Servidor actual' }],
-  tags: [{ name: 'Read states' }, { name: 'Push' }, { name: 'Salud' }],
+  tags: [
+    { name: 'Read states' },
+    { name: 'Push' },
+    { name: 'Notification settings' },
+    { name: 'Salud' },
+  ],
   paths: {
+    ...platformPaths,
     '/read-states': {
       get: {
         tags: ['Read states'],
@@ -265,6 +273,62 @@ export const openapi = {
         },
       },
     },
+    '/push/devices': {
+      post: {
+        tags: ['Push'],
+        operationId: 'savePushDevice',
+        summary: 'Registrar el dispositivo mobile (Expo Push) de esta sesión',
+        description:
+          'Upsert por token: si el token ya estaba registrado por otro usuario (otra sesión en el mismo dispositivo), pasa al usuario actual. El token es el de `getExpoPushTokenAsync` (`ExponentPushToken[...]`). Guarda el User-Agent del request. No depende de VAPID. Los dispositivos que Expo da por no registrados (`DeviceNotRegistered`, en el ticket o en el receipt) se borran solos.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushDevice' },
+              example: { token: 'ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]', platform: 'android' },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Dispositivo guardado (nuevo o actualizado)' },
+          '400': errorResponse(
+            'JSON inválido, campos de más, token que no es ExponentPushToken[...] o platform inválida',
+          ),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('POST, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+      delete: {
+        tags: ['Push'],
+        operationId: 'deletePushDevice',
+        summary: 'Dar de baja el dispositivo mobile (al cerrar sesión)',
+        description:
+          'Borra el dispositivo solo si es del usuario. Idempotente: 204 también si no existía o era de otro usuario.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/PushDeviceRemoval' },
+              example: { token: 'ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]' },
+            },
+          },
+        },
+        responses: {
+          '204': { description: 'Dispositivo borrado (o no había nada que borrar)' },
+          '400': errorResponse('JSON inválido o cuerpo distinto de { token }'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('POST, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
     '/push/preferences': {
       get: {
         tags: ['Push'],
@@ -289,7 +353,7 @@ export const openapi = {
         operationId: 'setPushPreferences',
         summary: 'Activar o desactivar las notificaciones push',
         description:
-          'Con enabled = false no se manda ningún push a ningún dispositivo del usuario (las suscripciones se conservan); los indicadores dentro de la app siguen igual. Responde con el valor guardado.',
+          'Con enabled = false no se manda ningún push a ningún navegador ni dispositivo mobile del usuario (las suscripciones se conservan); los indicadores dentro de la app siguen igual. Responde con el valor guardado.',
         security: [{ UserId: [] }],
         requestBody: {
           required: true,
@@ -312,6 +376,194 @@ export const openapi = {
           '405': methodNotAllowed('GET, PUT'),
           '413': errorResponse('Cuerpo mayor a 16 KiB'),
           '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/notification-settings': {
+      get: {
+        tags: ['Notification settings'],
+        operationId: 'listNotificationSettings',
+        summary: 'Listar las preferencias de notificación del usuario',
+        description:
+          'Solo las que el usuario configuró (lo que no está usa el default o hereda). Cada usuario ve únicamente las suyas.',
+        security: [{ UserId: [] }],
+        responses: {
+          '200': {
+            description: 'Preferencias por servidor y por canal',
+            content: {
+              'application/json': { schema: { $ref: '#/components/schemas/NotificationSettings' } },
+            },
+          },
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('GET'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/notification-settings/effective': {
+      get: {
+        tags: ['Notification settings'],
+        operationId: 'getEffectiveNotificationLevel',
+        summary: 'Nivel efectivo de notificación de un servidor o canal',
+        description:
+          'Servidor silenciado: none (absoluto). Si no: canal silenciado → none; si no, el nivel del canal, el del servidor o el default (mentions), en ese orden. source dice de dónde salió. Requiere ser miembro activo del servidor.',
+        security: [{ UserId: [] }],
+        parameters: [
+          {
+            name: 'serverId',
+            in: 'query',
+            required: true,
+            schema: { type: 'string', format: 'uuid' },
+          },
+          {
+            name: 'channelId',
+            in: 'query',
+            required: false,
+            schema: { type: 'string', format: 'uuid' },
+          },
+        ],
+        responses: {
+          '200': {
+            description: 'Nivel efectivo',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/EffectiveNotificationLevel' },
+              },
+            },
+          },
+          '400': errorResponse('serverId o channelId inválidos'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '404': errorResponse('No es miembro activo del servidor'),
+          '405': methodNotAllowed('GET'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/notification-settings/servers/{serverId}': {
+      parameters: [
+        {
+          name: 'serverId',
+          in: 'path',
+          required: true,
+          schema: { type: 'string', format: 'uuid' },
+        },
+      ],
+      put: {
+        tags: ['Notification settings'],
+        operationId: 'saveServerNotificationSetting',
+        summary: 'Configurar nivel y silenciado de un servidor',
+        description:
+          'Reemplaza la preferencia del servidor. muted = true silencia todos sus canales (absoluto, aunque un canal tenga su propio nivel). level null hereda el default. level null y muted false borra la preferencia. No cambia los no leídos ni el contador de menciones. Requiere ser miembro activo. Emite notification_settings.updated.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/NotificationSettingInput' },
+              example: { level: 'mentions', muted: true },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Preferencia guardada (o borrada si quedó sin configurar)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ServerNotificationSetting' },
+              },
+            },
+          },
+          '400': errorResponse(
+            'serverId inválido, JSON inválido o cuerpo distinto de { level, muted }',
+          ),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '404': errorResponse('No es miembro activo del servidor'),
+          '405': methodNotAllowed('PUT, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+      delete: {
+        tags: ['Notification settings'],
+        operationId: 'deleteServerNotificationSetting',
+        summary: 'Volver al default en un servidor',
+        description:
+          'Borra la preferencia propia. Idempotente. Emite notification_settings.updated.',
+        security: [{ UserId: [] }],
+        responses: {
+          '204': { description: 'Preferencia borrada (o no había)' },
+          '400': errorResponse('serverId inválido'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('PUT, DELETE'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/notification-settings/channels/{channelId}': {
+      parameters: [
+        {
+          name: 'channelId',
+          in: 'path',
+          required: true,
+          schema: { type: 'string', format: 'uuid' },
+        },
+      ],
+      put: {
+        tags: ['Notification settings'],
+        operationId: 'saveChannelNotificationSetting',
+        summary: 'Configurar nivel y silenciado de un canal',
+        description:
+          'Reemplaza la preferencia del canal, con su serverId. Gana sobre la del servidor (salvo que el servidor esté silenciado). level null hereda del servidor. level null y muted false borra la preferencia. Requiere ser miembro activo del servidor; si el canal ya es conocido, tiene que ser de ese servidor y no estar borrado. Emite notification_settings.updated.',
+        security: [{ UserId: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: { $ref: '#/components/schemas/ChannelNotificationSettingInput' },
+              example: {
+                serverId: '8d0b6dd4-1d53-425c-8cbc-12a416ae8b68',
+                level: 'all',
+                muted: false,
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'Preferencia guardada (o borrada si quedó sin configurar)',
+            content: {
+              'application/json': {
+                schema: { $ref: '#/components/schemas/ChannelNotificationSetting' },
+              },
+            },
+          },
+          '400': errorResponse(
+            'channelId inválido, JSON inválido o cuerpo distinto de { serverId, level, muted }',
+          ),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '404': errorResponse(
+            'No es miembro activo del servidor, o el canal es de otro servidor o está borrado',
+          ),
+          '405': methodNotAllowed('PUT, DELETE'),
+          '413': errorResponse('Cuerpo mayor a 16 KiB'),
+          '415': errorResponse('Content-Type debe ser application/json'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+      delete: {
+        tags: ['Notification settings'],
+        operationId: 'deleteChannelNotificationSetting',
+        summary: 'Volver a heredar del servidor en un canal',
+        description:
+          'Borra la preferencia propia. Idempotente. Emite notification_settings.updated si existía.',
+        security: [{ UserId: [] }],
+        responses: {
+          '204': { description: 'Preferencia borrada (o no había)' },
+          '400': errorResponse('channelId inválido'),
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('PUT, DELETE'),
           '500': errorResponse('Error interno'),
         },
       },
@@ -359,6 +611,12 @@ export const openapi = {
   },
   components: {
     securitySchemes: {
+      PlatformBearer: {
+        type: 'http',
+        scheme: 'bearer',
+        bearerFormat: 'JWT',
+        description: 'Token validado nuevamente por el módulo de incidentes.',
+      },
       UserId: {
         type: 'apiKey',
         in: 'header',
@@ -368,6 +626,7 @@ export const openapi = {
       },
     },
     schemas: {
+      ...platformSchemas,
       UnreadChannels: {
         type: 'object',
         additionalProperties: false,
@@ -538,6 +797,98 @@ export const openapi = {
         additionalProperties: false,
         required: ['endpoint'],
         properties: { endpoint: { type: 'string', maxLength: 2048 } },
+      },
+      PushDevice: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['token', 'platform'],
+        properties: {
+          token: {
+            type: 'string',
+            maxLength: 256,
+            pattern: '^Expo(nent)?PushToken\\[.+\\]$',
+            description: 'Token de Expo Push del dispositivo (`getExpoPushTokenAsync`)',
+          },
+          platform: { type: 'string', enum: ['android', 'ios'] },
+        },
+      },
+      PushDeviceRemoval: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['token'],
+        properties: {
+          token: { type: 'string', maxLength: 256, pattern: '^Expo(nent)?PushToken\\[.+\\]$' },
+        },
+      },
+      NotificationLevel: {
+        type: 'string',
+        nullable: true,
+        enum: ['all', 'mentions', 'none', null],
+        description:
+          'all: todo mensaje; mentions: solo menciones (default); none: nada. null: heredar.',
+      },
+      NotificationSettingInput: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['level', 'muted'],
+        properties: {
+          level: { $ref: '#/components/schemas/NotificationLevel' },
+          muted: { type: 'boolean' },
+        },
+      },
+      ChannelNotificationSettingInput: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['serverId', 'level', 'muted'],
+        properties: {
+          serverId: { type: 'string', format: 'uuid' },
+          level: { $ref: '#/components/schemas/NotificationLevel' },
+          muted: { type: 'boolean' },
+        },
+      },
+      ServerNotificationSetting: {
+        type: 'object',
+        required: ['serverId', 'level', 'muted'],
+        properties: {
+          serverId: { type: 'string', format: 'uuid' },
+          level: { $ref: '#/components/schemas/NotificationLevel' },
+          muted: { type: 'boolean' },
+        },
+      },
+      ChannelNotificationSetting: {
+        type: 'object',
+        required: ['serverId', 'channelId', 'level', 'muted'],
+        properties: {
+          serverId: { type: 'string', format: 'uuid' },
+          channelId: { type: 'string', format: 'uuid' },
+          level: { $ref: '#/components/schemas/NotificationLevel' },
+          muted: { type: 'boolean' },
+        },
+      },
+      NotificationSettings: {
+        type: 'object',
+        required: ['servers', 'channels'],
+        properties: {
+          servers: {
+            type: 'array',
+            items: { $ref: '#/components/schemas/ServerNotificationSetting' },
+          },
+          channels: {
+            type: 'array',
+            items: { $ref: '#/components/schemas/ChannelNotificationSetting' },
+          },
+        },
+      },
+      EffectiveNotificationLevel: {
+        type: 'object',
+        required: ['serverId', 'channelId', 'level', 'muted', 'source'],
+        properties: {
+          serverId: { type: 'string', format: 'uuid' },
+          channelId: { type: 'string', format: 'uuid', nullable: true },
+          level: { type: 'string', enum: ['all', 'mentions', 'none'] },
+          muted: { type: 'boolean', description: 'true si el nivel sale de un silenciado' },
+          source: { type: 'string', enum: ['channel', 'server', 'default'] },
+        },
       },
       PushPreferences: {
         type: 'object',

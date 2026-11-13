@@ -77,6 +77,7 @@ test('loadConfig leaves push disabled when no VAPID variable is set', () => {
   assert.deepEqual(loadConfig(baseEnv).push, {
     vapid: null,
     missing: ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT'],
+    expoAccessToken: null,
   });
 });
 
@@ -84,6 +85,7 @@ test('loadConfig enables push with the three VAPID variables', () => {
   assert.deepEqual(loadConfig({ ...baseEnv, ...vapidEnv }).push, {
     vapid: { publicKey: 'public-key', privateKey: 'private-key', subject: vapidEnv.VAPID_SUBJECT },
     missing: [],
+    expoAccessToken: null,
   });
   const https = loadConfig({ ...baseEnv, ...vapidEnv, VAPID_SUBJECT: 'https://discordia.app' });
   assert.equal(https.push.vapid?.subject, 'https://discordia.app');
@@ -93,7 +95,7 @@ for (const name of ['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY', 'VAPID_SUBJECT'] as
   test(`loadConfig disables push (without failing) when ${name} is missing or empty`, () => {
     for (const value of [undefined, '']) {
       const { push } = loadConfig({ ...baseEnv, ...vapidEnv, [name]: value });
-      assert.deepEqual(push, { vapid: null, missing: [name] });
+      assert.deepEqual(push, { vapid: null, missing: [name], expoAccessToken: null });
     }
   });
 }
@@ -104,6 +106,19 @@ test('loadConfig rejects a VAPID_SUBJECT that is not mailto: nor https:', () => 
       message: 'Invalid value for VAPID_SUBJECT: expected a mailto: or https: URL',
     });
   }
+});
+
+test('loadConfig reads the optional EXPO_ACCESS_TOKEN, with or without VAPID', () => {
+  assert.equal(loadConfig(baseEnv).push.expoAccessToken, null);
+  assert.equal(loadConfig({ ...baseEnv, EXPO_ACCESS_TOKEN: '' }).push.expoAccessToken, null);
+  assert.equal(
+    loadConfig({ ...baseEnv, EXPO_ACCESS_TOKEN: 'expo-token' }).push.expoAccessToken,
+    'expo-token',
+  );
+  assert.equal(
+    loadConfig({ ...baseEnv, ...vapidEnv, EXPO_ACCESS_TOKEN: 'expo-token' }).push.expoAccessToken,
+    'expo-token',
+  );
 });
 
 test('loadConfig keeps a 30-day notification history by default', () => {

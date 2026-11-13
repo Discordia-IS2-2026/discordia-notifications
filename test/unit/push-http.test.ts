@@ -23,6 +23,12 @@ const fakeRepository = ({ enabled = true } = {}) => {
     deleteSubscription: async (userId, endpoint) => {
       calls.push(['deleteSubscription', userId, endpoint]);
     },
+    upsertDevice: async (userId, device, userAgent) => {
+      calls.push(['upsertDevice', userId, device, userAgent]);
+    },
+    deleteDevice: async (userId, token) => {
+      calls.push(['deleteDevice', userId, token]);
+    },
     isPushEnabled: async (userId) => {
       calls.push(['isPushEnabled', userId]);
       return enabled;
@@ -74,6 +80,8 @@ const keys = {
   auth: 'tBHItJI5svbpez7KI4CCXg',
 };
 
+const token = 'ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]';
+
 const json = (method: string, body: unknown, headers: Record<string, string> = {}) => ({
   method,
   headers: { 'content-type': 'application/json', 'x-user-id': userId, ...headers },
@@ -88,6 +96,8 @@ test('every push endpoint requires a valid x-user-id', async (t) => {
     ['GET', '/push/vapid-public-key', undefined],
     ['POST', '/push/subscriptions', { endpoint, keys }],
     ['DELETE', '/push/subscriptions', { endpoint }],
+    ['POST', '/push/devices', { token, platform: 'android' }],
+    ['DELETE', '/push/devices', { token }],
     ['GET', '/push/preferences', undefined],
     ['PUT', '/push/preferences', { enabled: false }],
   ] as const) {
@@ -203,6 +213,99 @@ test('DELETE /push/subscriptions removes it for the user and is idempotent', asy
   }
 });
 
+test('POST /push/devices stores the Expo device with its platform and user agent', async (t) => {
+  const { repository, calls } = fakeRepository();
+  const base = await start(t, repository);
+
+  for (const [device, agent] of [
+    [{ token, platform: 'android' }, 'okhttp/4.12.0'],
+    [{ token: 'ExpoPushToken[legacy-format]', platform: 'ios' }, 'Expo/1 CFNetwork'],
+  ] as const) {
+    const response = await fetch(
+      `${base}/push/devices`,
+      json('POST', device, { 'user-agent': agent }),
+    );
+    assert.equal(response.status, 204);
+  }
+  assert.deepEqual(calls, [
+    ['upsertDevice', userId, { token, platform: 'android' }, 'okhttp/4.12.0'],
+    [
+      'upsertDevice',
+      userId,
+      { token: 'ExpoPushToken[legacy-format]', platform: 'ios' },
+      'Expo/1 CFNetwork',
+    ],
+  ]);
+});
+
+test('POST /push/devices rejects invalid bodies before touching the repository', async (t) => {
+  const { repository, calls } = fakeRepository();
+  const base = await start(t, repository);
+  const detail =
+    'body must be { "token": "ExponentPushToken[...]", "platform": "android" | "ios" }';
+
+  for (const [body, expected] of [
+    ['{', 'invalid JSON body'],
+    [[], detail],
+    [{ token }, detail],
+    [{ platform: 'android' }, detail],
+    [{ token, platform: 'web' }, detail],
+    [{ token, platform: 'android', extra: 1 }, detail],
+    [{ token: 'not-an-expo-token', platform: 'android' }, detail],
+    [{ token: 'ExponentPushToken[]', platform: 'android' }, detail],
+    [{ token: endpoint, platform: 'android' }, detail],
+    [{ token: `ExponentPushToken[${'x'.repeat(300)}]`, platform: 'android' }, detail],
+    [{ token: 42, platform: 'android' }, detail],
+  ] as const) {
+    await assertProblemDetails(await fetch(`${base}/push/devices`, json('POST', body)), {
+      status: 400,
+      detail: expected,
+    });
+  }
+  await assertProblemDetails(
+    await fetch(`${base}/push/devices`, {
+      method: 'POST',
+      headers: { 'x-user-id': userId },
+      body: JSON.stringify({ token, platform: 'android' }),
+    }),
+    { status: 415 },
+  );
+  assert.deepEqual(calls, []);
+});
+
+test('DELETE /push/devices removes it for the user and is idempotent', async (t) => {
+  const { repository, calls } = fakeRepository();
+  const base = await start(t, repository);
+
+  for (let i = 0; i < 2; i += 1) {
+    const response = await fetch(`${base}/push/devices`, json('DELETE', { token }));
+    assert.equal(response.status, 204);
+  }
+  assert.deepEqual(calls, [
+    ['deleteDevice', userId, token],
+    ['deleteDevice', userId, token],
+  ]);
+
+  for (const body of [{}, { token: 'nope' }, { token, platform: 'android' }]) {
+    await assertProblemDetails(await fetch(`${base}/push/devices`, json('DELETE', body)), {
+      status: 400,
+      detail: 'body must be { "token": "ExponentPushToken[...]" }',
+    });
+  }
+});
+
+test('the device endpoints work without VAPID (web push disabled)', async (t) => {
+  const { repository, calls } = fakeRepository();
+  const base = await start(t, repository, null);
+
+  const response = await fetch(
+    `${base}/push/devices`,
+    json('POST', { token, platform: 'android' }),
+  );
+  assert.equal(response.status, 204);
+  assert.equal(calls.length, 1);
+});
+
 test('GET and PUT /push/preferences read and change push_enabled', async (t) => {
   const { repository, calls } = fakeRepository({ enabled: false });
   const base = await start(t, repository);
@@ -235,6 +338,8 @@ test('push routes only accept their own methods', async (t) => {
     ['/push/vapid-public-key', 'POST', 'GET'],
     ['/push/subscriptions', 'GET', 'POST, DELETE'],
     ['/push/subscriptions', 'PUT', 'POST, DELETE'],
+    ['/push/devices', 'GET', 'POST, DELETE'],
+    ['/push/devices', 'PUT', 'POST, DELETE'],
     ['/push/preferences', 'POST', 'GET, PUT'],
     ['/push/preferences', 'DELETE', 'GET, PUT'],
   ] as const) {

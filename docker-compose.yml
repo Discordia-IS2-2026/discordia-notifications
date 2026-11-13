@@ -1,5 +1,5 @@
 # Levanta discordia-notifications de forma aislada, con sus propias dependencias
-# (PostgreSQL, RabbitMQ, Redis), para desarrollar este servicio sin el resto.
+# (PostgreSQL, Cassandra, RabbitMQ, Redis), para desarrollar este servicio sin el resto.
 #
 # Para correr el proyecto completo usá el compose de discordia-infra, que ya incluye
 # notifications: no levantes los dos a la vez (usan los mismos puertos).
@@ -25,6 +25,19 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  cassandra:
+    image: cassandra:4.1
+    ports:
+      - '127.0.0.1:9042:9042'
+    volumes:
+      - cassandra_data:/var/lib/cassandra
+    healthcheck:
+      test: ['CMD-SHELL', "cqlsh -e 'describe cluster'"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
 
   rabbitmq:
     image: rabbitmq:3.13-management
@@ -67,16 +80,26 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       PORT: 4040
       DATABASE_URL: *database-url
+      CASSANDRA_CONTACT_POINTS: cassandra
+      CASSANDRA_PORT: 9042
+      CASSANDRA_LOCAL_DATACENTER: datacenter1
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
       RABBITMQ_MESSAGING_EXCHANGE: discordia.messaging
       RABBITMQ_SERVERS_EXCHANGE: discordia.servers
+      RABBITMQ_VOICE_EXCHANGE: discordia.voice
       REDIS_URL: redis://redis:6379
+      SERVERS_SERVICE_URL: ${SERVERS_SERVICE_URL_DOCKER:-http://host.docker.internal:4020}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required (same value as discordia-infra/.env)}
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     ports:
       - '4040:4040'
     depends_on:
       notifications-migrate:
         condition: service_completed_successfully
+      cassandra:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
       redis:
@@ -96,3 +119,4 @@ services:
 
 volumes:
   postgres_data:
+  cassandra_data:

@@ -376,6 +376,15 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
   assert.equal(spec.openapi, '3.0.3');
   assert.deepEqual(Object.keys(spec.paths).sort(), [
     '/livez',
+    '/notification-settings',
+    '/notification-settings/channels/{channelId}',
+    '/notification-settings/effective',
+    '/notification-settings/servers/{serverId}',
+    '/platform/incidents',
+    '/platform/incidents/{id}',
+    '/platform/incidents/{id}/resolve',
+    '/platform/status',
+    '/push/devices',
     '/push/preferences',
     '/push/subscriptions',
     '/push/vapid-public-key',
@@ -400,6 +409,12 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
     ['/push/vapid-public-key', 'get'],
     ['/push/subscriptions', 'post'],
     ['/push/subscriptions', 'delete'],
+    ['/push/devices', 'post'],
+    ['/notification-settings', 'get'],
+    ['/notification-settings/effective', 'get'],
+    ['/notification-settings/servers/{serverId}', 'put'],
+    ['/notification-settings/channels/{channelId}', 'put'],
+    ['/push/devices', 'delete'],
     ['/push/preferences', 'get'],
     ['/push/preferences', 'put'],
   ] as const) {
@@ -418,6 +433,10 @@ test('OpenAPI and Swagger UI are served without x-user-id', async (t) => {
     timeuuid,
     new RegExp(spec.components.schemas.AckReadState.properties.lastMessageId.pattern),
   );
+  // El patrón documentado del token es el mismo que valida POST /push/devices.
+  const tokenPattern = new RegExp(spec.components.schemas.PushDevice.properties.token.pattern);
+  assert.match('ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]', tokenPattern);
+  assert.doesNotMatch('https://fcm.googleapis.com/fcm/send/abc', tokenPattern);
   assert.doesNotMatch(
     randomUUID(),
     new RegExp(spec.components.schemas.AckReadState.properties.lastMessageId.pattern),

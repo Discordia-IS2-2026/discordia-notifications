@@ -54,6 +54,17 @@ model ServerSuspension {
   @@map("server_suspensions")
 }
 
+/// Última edición aplicada de la configuración de cada servidor (server.updated).
+/// Solo guarda el orden, no el nombre ni las imágenes: updated_at es el
+/// Server.updatedAt del último evento reemitido, así uno más viejo que llega tarde
+/// no se reemite y no hace retroceder a los clientes.
+model ServerUpdate {
+  serverId  String   @id @map("server_id") @db.Uuid
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(6)
+
+  @@map("server_updates")
+}
+
 /// Última actividad por canal (message.created) y lápidas de canales borrados.
 model Channel {
   channelId     String    @id @map("channel_id") @db.Uuid
@@ -158,22 +169,49 @@ model DirectInboxMessage {
   @@map("direct_inbox")
 }
 
-/// Suscripción de push de un dispositivo o navegador (POST /push/subscriptions).
-/// kind: 'web' (Web Push con VAPID), con CHECK escrito a mano en la migración;
-/// pensado para sumar 'expo'. endpoint es único: si lo registra otro usuario
-/// (otra sesión en el mismo navegador), la suscripción pasa a él. Se borra al
-/// desuscribirse o cuando el push service responde 404/410.
+/// Suscripción de push de un navegador (POST /push/subscriptions) o de un
+/// dispositivo mobile (POST /push/devices). kind, con CHECK escrito a mano en la
+/// migración: 'web' (Web Push con VAPID, con p256dh y auth obligatorios por otro
+/// CHECK) o 'expo' (Expo Push: endpoint es el ExponentPushToken[...], sin claves,
+/// con platform 'android' | 'ios'). endpoint es único: si lo registra otro usuario
+/// (otra sesión en el mismo navegador o dispositivo), la suscripción pasa a él. Se
+/// borra al desuscribirse o cuando el push service la da por vencida (404/410 en
+/// Web Push, DeviceNotRegistered en Expo).
 model PushSubscription {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   userId    String   @map("user_id") @db.Uuid
   kind      String   @default("web")
   endpoint  String   @unique
-  p256dh    String
-  auth      String
+  p256dh    String?
+  auth      String?
+  /// Solo kind = 'expo': 'android' | 'ios' (CHECK en la migración).
+  platform  String?
   userAgent String?  @map("user_agent")
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   @@index([userId])
   @@map("push_subscriptions")
+}
+
+/// Preferencias de notificación de un usuario para un canal o un servidor (#64 y
+/// #65, ADR 0005). scope_type 'server' | 'channel' y level 'all' | 'mentions' |
+/// 'none' | NULL (heredar), con CHECK escrito a mano en la migración. server_id está
+/// también en las filas de canal (y es igual a scope_id en las de servidor). Una
+/// fila con level NULL y muted false no se guarda: es "sin configurar". No afecta
+/// los no leídos ni el contador de menciones: solo la notificación destacada y el push.
+model NotificationSetting {
+  userId    String   @map("user_id") @db.Uuid
+  scopeType String   @map("scope_type")
+  scopeId   String   @map("scope_id") @db.Uuid
+  serverId  String   @map("server_id") @db.Uuid
+  level     String?
+  muted     Boolean  @default(false)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@id([userId, scopeType, scopeId])
+  @@index([userId, serverId])
+  @@index([serverId])
+  @@index([scopeType, scopeId])
+  @@map("notification_settings")
 }

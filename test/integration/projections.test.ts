@@ -13,6 +13,7 @@ import type {
   MessageCreatedEvent,
   ServerDeletedEvent,
   ServerSuspendedEvent,
+  ServerUpdatedEvent,
 } from '../../src/events/schemas.js';
 import { disconnectPrisma, prisma } from '../../src/infra/database/prisma.js';
 
@@ -89,6 +90,7 @@ const fixture = () => {
     await prisma.serverMembership.deleteMany({ where: { serverId: { in: ids.servers } } });
     await prisma.deletedServer.deleteMany({ where: { serverId: { in: ids.servers } } });
     await prisma.serverSuspension.deleteMany({ where: { serverId: { in: ids.servers } } });
+    await prisma.serverUpdate.deleteMany({ where: { serverId: { in: ids.servers } } });
     await prisma.channel.deleteMany({ where: { channelId: { in: ids.channels } } });
     await prisma.readState.deleteMany({ where: { channelId: { in: ids.channels } } });
     await prisma.mention.deleteMany({
@@ -291,6 +293,38 @@ test('projections against PostgreSQL', async (t) => {
       assert.equal(await prisma.serverSuspension.count({ where: { serverId } }), 0);
     },
   );
+
+  await t.test('server.updated keeps only the newest updatedAt per server', async (st) => {
+    const f = fixture();
+    st.after(f.cleanup);
+    const serverId = f.server();
+    const otherServer = f.server();
+    const updated = (target: string, updatedAt: Date): ServerUpdatedEvent => ({
+      eventId: randomUUID(),
+      type: 'server.updated',
+      payload: { serverId: target, name: 'Name', iconUrl: null, bannerUrl: null, updatedAt },
+    });
+    const stored = async (target: string) =>
+      (await prisma.serverUpdate.findUnique({ where: { serverId: target } }))?.updatedAt;
+
+    assert.equal(await trackServers(updated(serverId, at(10))), 'applied');
+    assert.deepEqual(await stored(serverId), at(10));
+    // Más viejo o igual que el último aplicado: se registra como procesado y no pisa nada.
+    assert.equal(await trackServers(updated(serverId, at(5))), 'ignored');
+    assert.equal(await trackServers(updated(serverId, at(10))), 'ignored');
+    assert.deepEqual(await stored(serverId), at(10));
+    assert.equal(await trackServers(updated(serverId, at(11))), 'applied');
+    assert.deepEqual(await stored(serverId), at(11));
+    // Cada servidor lleva su propio orden.
+    assert.equal(await trackServers(updated(otherServer, at(1))), 'applied');
+
+    // server.deleted borra la fila y un server.updated tardío no la recrea.
+    assert.equal(await trackServers(serverDeleted(serverId, at(20))), 'applied');
+    assert.equal(await stored(serverId), undefined);
+    assert.equal(await trackServers(updated(serverId, at(30))), 'ignored');
+    assert.equal(await stored(serverId), undefined);
+    assert.deepEqual(await stored(otherServer), at(1));
+  });
 
   await t.test(
     'channel.deleted removes the read states and the pointer of that channel',

@@ -60,6 +60,31 @@ const validServersEvents = {
     reactivatedBy: userId,
     reactivatedAt: '2026-10-16T13:00:00.000Z',
   },
+  // Mismo payload que publica discordia-servers (SCRUM-53).
+  'server.updated': {
+    serverId,
+    name: 'Renamed',
+    iconUrl: 'https://discordia-api.duckdns.org/discordia-media/server_icon/a.png',
+    bannerUrl: null,
+    changedFields: ['name', 'iconUrl'],
+    updatedBy: userId,
+    updatedAt: '2026-10-29T15:00:00.000Z',
+  },
+  'report.created': {
+    reportId: randomUUID(),
+    serverId,
+    targetType: 'MESSAGE',
+    reviewerIds: [userId],
+    createdAt: '2026-10-31T12:00:00.000Z',
+  },
+  'report.resolved': {
+    reportId: randomUUID(),
+    serverId,
+    status: 'DISMISSED',
+    resolvedBy: userId,
+    reviewerIds: [userId],
+    resolvedAt: '2026-10-31T13:00:00.000Z',
+  },
 } as const;
 
 for (const [type, payload] of Object.entries(validServersEvents)) {
@@ -318,6 +343,40 @@ test('server.suspended never keeps the staff reason nor the channel list', () =>
   });
 });
 
+test('server.updated keeps the current snapshot and drops changedFields and updatedBy', () => {
+  const result = parseServersEvent(
+    'server.updated',
+    json(serversMessage('server.updated', validServersEvents['server.updated'])),
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event.payload, {
+    serverId,
+    name: 'Renamed',
+    iconUrl: 'https://discordia-api.duckdns.org/discordia-media/server_icon/a.png',
+    bannerUrl: null,
+    updatedAt: new Date('2026-10-29T15:00:00.000Z'),
+  });
+});
+
+test('server.updated without a valid snapshot goes to the DLQ path', () => {
+  const valid = validServersEvents['server.updated'];
+  for (const [payload, path] of [
+    [{ ...valid, name: '' }, /payload\.name/],
+    [{ ...valid, iconUrl: undefined }, /payload\.iconUrl/],
+    [{ ...valid, bannerUrl: 3 }, /payload\.bannerUrl/],
+    [{ ...valid, updatedAt: 'yesterday' }, /payload\.updatedAt/],
+  ] as const) {
+    const result = parseServersEvent(
+      'server.updated',
+      json(serversMessage('server.updated', payload)),
+    );
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.match(result.reason, path);
+  }
+});
+
 const dmCreated = (overrides: Record<string, unknown> = {}) => ({
   eventId: randomUUID(),
   type: 'dm.created',
@@ -386,4 +445,38 @@ test('other DM events are unknown to the messaging parser (they carry content)',
     assert.equal(result.ok, false, type);
     if (!result.ok) assert.match(result.reason, /unknown event type/);
   }
+});
+
+test('report events drop anything that is not an id (reason, content)', () => {
+  const payload = { ...validServersEvents['report.created'], reason: 'insultos', content: 'x' };
+  const result = parseServersEvent(
+    'report.created',
+    json(serversMessage('report.created', payload)),
+  );
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(Object.keys(result.event.payload).sort(), [
+    'createdAt',
+    'reportId',
+    'reviewerIds',
+    'serverId',
+    'targetType',
+  ]);
+});
+
+test('report events without valid reviewer ids go to the DLQ path', () => {
+  for (const reviewerIds of [undefined, 'all', ['not-a-uuid']]) {
+    const payload = { ...validServersEvents['report.created'], reviewerIds };
+    const result = parseServersEvent(
+      'report.created',
+      json(serversMessage('report.created', payload)),
+    );
+    assert.equal(result.ok, false, JSON.stringify(reviewerIds));
+  }
+  const resolved = { ...validServersEvents['report.resolved'], status: 'PENDING' };
+  assert.equal(
+    parseServersEvent('report.resolved', json(serversMessage('report.resolved', resolved))).ok,
+    false,
+  );
 });

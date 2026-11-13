@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import webpush from 'web-push';
-import { buildPushPayload } from '../../src/push/payload.js';
+import type { ExpoPushContent, ExpoPushSender } from '../../src/push/expo-push-sender.js';
+import { buildExpoPushData, buildPushPayload } from '../../src/push/payload.js';
 import type { PushEffect } from '../../src/push/payload.js';
 import { createPushNotifier, noopPushNotifier } from '../../src/push/notifier.js';
 import type { PushNotifierOptions } from '../../src/push/notifier.js';
-import type { PushTarget } from '../../src/push/push.repository.js';
+import type { ExpoPushTarget, PushTarget, WebPushTarget } from '../../src/push/push.repository.js';
 import { createWebPushSender, pushErrorStatus } from '../../src/push/web-push-sender.js';
 import type { PushSender } from '../../src/push/web-push-sender.js';
 import { spyLogger } from '../helpers/fake-io.js';
@@ -20,8 +21,9 @@ const messageId = randomUUID();
 const mention: PushEffect = { type: 'mention', userId, serverId, channelId, messageId };
 const dm: PushEffect = { type: 'dm', userId, conversationId, messageId };
 
-const target = (n = 1): PushTarget => ({
+const target = (n = 1): WebPushTarget => ({
   id: randomUUID(),
+  kind: 'web',
   endpoint: `https://push.example.com/send/secret-token-${n}`,
   p256dh: `p256dh-key-${n}`,
   auth: `auth-key-${n}`,
@@ -66,6 +68,10 @@ const setup = ({ targets = [target()], count = 1, responses = [], options = {} }
       unreadDirectMessages: async (user, conversation) => {
         counted.push(['directs', user, conversation]);
         return count;
+      },
+      channelUnread: async (user, channel) => {
+        counted.push(['channel', user, channel]);
+        return count > 0;
       },
     },
     sender,
@@ -281,6 +287,139 @@ test('concurrent sends are bounded across users', async () => {
   await notifier.drain();
 
   assert.equal(peak, 2);
+});
+
+const device = (n = 1): ExpoPushTarget => ({
+  id: randomUUID(),
+  kind: 'expo',
+  token: `ExponentPushToken[device-${n}]`,
+  platform: 'android',
+});
+
+/** Sender de Expo falso: registra cada batch (un llamado por efecto). */
+const fakeExpo = () => {
+  const batches: Array<{ targets: readonly ExpoPushTarget[]; content: ExpoPushContent }> = [];
+  const expo: ExpoPushSender = {
+    send: async (targets, content) => {
+      batches.push({ targets, content });
+    },
+    close: () => undefined,
+  };
+  return { expo, batches };
+};
+
+test('mixed targets: browsers go through web-push one by one, devices in one Expo batch', async () => {
+  const browsers = [target(1), target(2)];
+  const devices = [device(1), device(2)];
+  const { expo, batches } = fakeExpo();
+  const { run, sent, counted } = setup({
+    targets: [browsers[0]!, devices[0]!, browsers[1]!, devices[1]!],
+    count: 2,
+    options: { expo },
+  });
+
+  await run(mention);
+
+  assert.deepEqual(counted, [['mentions', userId, channelId]]);
+  assert.deepEqual(
+    sent.map((call) => call.target.id),
+    browsers.map((b) => b.id),
+  );
+  assert.equal(batches.length, 1);
+  assert.deepEqual(
+    batches[0]?.targets.map((d) => d.id),
+    devices.map((d) => d.id),
+  );
+  const web = buildPushPayload(mention, 2);
+  assert.deepEqual(batches[0]?.content, {
+    title: web.title,
+    body: web.body,
+    data: { type: 'mention', serverId, channelId, messageId },
+  });
+});
+
+test('the Expo data carries only ids (no web url) for mentions and DMs', () => {
+  assert.deepEqual(buildExpoPushData(mention), { type: 'mention', serverId, channelId, messageId });
+  assert.deepEqual(buildExpoPushData(dm), { type: 'dm', conversationId, messageId });
+  assert.equal('url' in buildExpoPushData(dm), false);
+});
+
+test('without VAPID (no web sender) devices still get the push and browsers are skipped', async () => {
+  const { expo, batches } = fakeExpo();
+  const { run, entries } = setup({
+    targets: [target(1), device(1)],
+    options: { sender: null, expo },
+  });
+
+  await run(dm);
+
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0]?.content.data, { type: 'dm', conversationId, messageId });
+  assert.ok(entries.some(([, , message]) => message === 'web push skipped: VAPID not configured'));
+});
+
+test('devices are skipped (not failed) when there is no Expo sender, and still respect the count', async () => {
+  const { run, sent, entries } = setup({ targets: [device(1)] });
+  await run(dm);
+  assert.deepEqual(sent, []);
+  assert.ok(entries.some(([, , message]) => message === 'expo push skipped: not configured'));
+
+  const { expo, batches } = fakeExpo();
+  const read = setup({ targets: [device(1)], count: 0, options: { expo } });
+  await read.run(mention);
+  assert.deepEqual(batches, []);
+});
+
+test('the web concurrency limit does not hold back the Expo batch', async () => {
+  let releaseWeb: () => void = () => undefined;
+  const webBlocked = new Promise<void>((resolve) => (releaseWeb = resolve));
+  const { expo, batches } = fakeExpo();
+  const notifier = createPushNotifier({
+    repository: {
+      listTargets: async () => [target(1), target(2), device(1)],
+      deleteTarget: async () => undefined,
+      unreadMentions: async () => 1,
+      unreadDirectMessages: async () => 1,
+    },
+    sender: { send: () => webBlocked },
+    expo,
+    logger: spyLogger().logger,
+    concurrency: 1,
+  });
+
+  notifier.publish([dm]);
+  // Los web quedan trabados (concurrencia 1, el primero sin resolver); el batch sale igual.
+  for (let i = 0; i < 20 && batches.length === 0; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(batches.length, 1);
+
+  releaseWeb();
+  await notifier.drain();
+});
+
+test('a message push (level all) is sent only while the channel is still unread', async () => {
+  const message: PushEffect = { type: 'message', userId, serverId, channelId, messageId };
+  const { run, sent, counted } = setup({ count: 1 });
+
+  await run(message);
+
+  assert.deepEqual(counted, [['channel', userId, channelId]]);
+  assert.deepEqual(sent[0]?.payload, {
+    type: 'message',
+    title: 'Mensajes nuevos',
+    body: 'Hay mensajes nuevos en un canal',
+    tag: `channel:${channelId}`,
+    url: `/servers/${serverId}/channels/${channelId}`,
+    serverId,
+    channelId,
+    messageId,
+  });
+  assert.deepEqual(buildExpoPushData(message), { type: 'message', serverId, channelId, messageId });
+
+  const read = setup({ count: 0 });
+  await read.run(message);
+  assert.deepEqual(read.sent, []);
 });
 
 test('the noop notifier sends nothing', async () => {

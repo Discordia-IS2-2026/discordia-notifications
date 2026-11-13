@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { MethodNotAllowedError, NotFoundError } from '../http/errors.js';
 import { getUserId } from '../http/identity.js';
 import { readJson, sendJson } from '../http/json.js';
+import { parsePushDevice, parsePushDeviceRemoval } from './push-device.dto.js';
 import {
   parsePushPreferences,
   parsePushSubscription,
@@ -51,6 +52,26 @@ export class PushController {
     } else {
       const { endpoint } = parsePushUnsubscription(body);
       await this.repository.deleteSubscription(userId, endpoint);
+    }
+    sendNoContent(res);
+  }
+
+  /**
+   * Dispositivos mobile (Expo Push). POST guarda (upsert por token); DELETE borra
+   * el del usuario. Los dos responden 204. No depende de VAPID.
+   */
+  async devices(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== 'POST' && req.method !== 'DELETE') {
+      throw new MethodNotAllowedError(['POST', 'DELETE']);
+    }
+    const userId = getUserId(req.headers);
+    const body = await readJson(req);
+    if (req.method === 'POST') {
+      const device = parsePushDevice(body);
+      await this.repository.upsertDevice(userId, device, req.headers['user-agent'] ?? null);
+    } else {
+      const { token } = parsePushDeviceRemoval(body);
+      await this.repository.deleteDevice(userId, token);
     }
     sendNoContent(res);
   }

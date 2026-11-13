@@ -46,7 +46,12 @@ test('/readyz against real PostgreSQL, RabbitMQ and Redis', async (t) => {
     assert.equal(rabbitmq.isConnected(), true, 'RabbitMQ must be reachable at RABBITMQ_URL');
     const app = createApp({
       readiness: createReadinessProbe(
-        dependencyChecks({ prisma, rabbitmq, redis: getRedisPubClient() }),
+        dependencyChecks({
+          prisma,
+          rabbitmq,
+          redis: getRedisPubClient(),
+          serversUrl: 'http://servers:4020',
+        }),
         logger,
       ),
       readStates: unusedReadStates,
@@ -59,7 +64,7 @@ test('/readyz against real PostgreSQL, RabbitMQ and Redis', async (t) => {
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {
       status: 'ready',
-      checks: { postgres: 'ok', rabbitmq: 'ok', redis: 'ok' },
+      checks: { postgres: 'ok', rabbitmq: 'ok', redis: 'ok', servers_url: 'ok' },
     });
   });
 
@@ -80,16 +85,31 @@ test('/readyz against real PostgreSQL, RabbitMQ and Redis', async (t) => {
 
     const cases = [
       {
-        deps: { prisma: deadPrisma, rabbitmq, redis: getRedisPubClient() },
-        checks: { postgres: 'unavailable', rabbitmq: 'ok', redis: 'ok' },
+        deps: {
+          prisma: deadPrisma,
+          rabbitmq,
+          redis: getRedisPubClient(),
+          serversUrl: 'http://servers:4020',
+        },
+        checks: { postgres: 'unavailable', rabbitmq: 'ok', redis: 'ok', servers_url: 'ok' },
       },
       {
-        deps: { prisma, rabbitmq: deadRabbitmq, redis: getRedisPubClient() },
-        checks: { postgres: 'ok', rabbitmq: 'unavailable', redis: 'ok' },
+        deps: {
+          prisma,
+          rabbitmq: deadRabbitmq,
+          redis: getRedisPubClient(),
+          serversUrl: 'http://servers:4020',
+        },
+        checks: { postgres: 'ok', rabbitmq: 'unavailable', redis: 'ok', servers_url: 'ok' },
       },
       {
-        deps: { prisma, rabbitmq, redis: deadRedis },
-        checks: { postgres: 'ok', rabbitmq: 'ok', redis: 'unavailable' },
+        deps: { prisma, rabbitmq, redis: deadRedis, serversUrl: 'http://servers:4020' },
+        checks: { postgres: 'ok', rabbitmq: 'ok', redis: 'unavailable', servers_url: 'ok' },
+      },
+      // Sin SERVERS_SERVICE_URL: fail-closed, pero visible en el healthcheck.
+      {
+        deps: { prisma, rabbitmq, redis: getRedisPubClient(), serversUrl: null },
+        checks: { postgres: 'ok', rabbitmq: 'ok', redis: 'ok', servers_url: 'unavailable' },
       },
     ];
 

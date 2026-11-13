@@ -12,6 +12,13 @@ const id = z.guid();
 // ISO 8601 con zona (Z u offset), como lo emiten Date#toISOString() en ambos servicios.
 const timestamp = z.iso.datetime({ offset: true }).transform((value) => new Date(value));
 
+export const platformStatusUpdatedSchema = z.object({
+  eventId: id,
+  type: z.literal('platform.status.updated'),
+  payload: z.object({}),
+});
+export type PlatformStatusUpdatedEvent = z.infer<typeof platformStatusUpdatedSchema>;
+
 // --- discordia-servers: { ...payload, eventId, type, occurredAt, payload: {...} } ---
 // Los datos de negocio se leen SIEMPRE de `payload`; eventId y type, de la raíz.
 
@@ -50,9 +57,46 @@ export const serverReactivatedSchema = serversEnvelope(
   z.object({ serverId: id, reactivatedAt: timestamp }),
 );
 
+// changedFields y updatedBy se descartan: el aviso lleva el estado vigente completo.
+export const serverUpdatedSchema = serversEnvelope(
+  'server.updated',
+  z.object({
+    serverId: id,
+    name: z.string().min(1),
+    iconUrl: z.string().min(1).nullable(),
+    bannerUrl: z.string().min(1).nullable(),
+    updatedAt: timestamp,
+  }),
+);
+
 export const channelDeletedSchema = serversEnvelope(
   'channel.deleted',
   z.object({ serverId: id, channelId: id, deletedAt: timestamp }),
+);
+
+// Avisos a los moderadores (US "Reportar mensaje o usuario"). Solo ids: servers no
+// manda ni el motivo ni el texto. reviewerIds los calcula servers con sus roles.
+export const reportCreatedSchema = serversEnvelope(
+  'report.created',
+  z.object({
+    reportId: id,
+    serverId: id,
+    targetType: z.enum(['MESSAGE', 'USER']),
+    reviewerIds: z.array(id),
+    createdAt: timestamp,
+  }),
+);
+
+export const reportResolvedSchema = serversEnvelope(
+  'report.resolved',
+  z.object({
+    reportId: id,
+    serverId: id,
+    status: z.enum(['RESOLVED', 'DISMISSED']),
+    resolvedBy: id,
+    reviewerIds: z.array(id),
+    resolvedAt: timestamp,
+  }),
 );
 
 // --- discordia-messaging: evento plano, sin envoltura ---
@@ -94,14 +138,45 @@ export const dmCreatedSchema = z
     path: ['recipientId'],
   });
 
+// --- discordia-voice: { eventId, type, occurredAt, to, payload: {...} } ---
+// Solo se consume call.incoming. Los datos de negocio se leen de `payload`. El nombre y el
+// avatar de quien llama (payload.caller) no se declaran: el push no los lleva.
+export const callIncomingSchema = z
+  .object({
+    eventId: id,
+    type: z.literal('call.incoming'),
+    payload: z.object({
+      callId: id,
+      conversationId: id,
+      callerId: id,
+      calleeId: id,
+      expiresAt: timestamp,
+    }),
+  })
+  .refine(
+    (event) => event.payload.callerId.toLowerCase() !== event.payload.calleeId.toLowerCase(),
+    {
+      message: 'callerId and calleeId must differ',
+      path: ['payload', 'calleeId'],
+    },
+  );
+
 export type MembershipAddedEvent = z.infer<typeof membershipAddedSchema>;
 export type MembershipRevokedEvent = z.infer<typeof membershipRevokedSchema>;
 export type ServerDeletedEvent = z.infer<typeof serverDeletedSchema>;
 export type ChannelDeletedEvent = z.infer<typeof channelDeletedSchema>;
 export type ServerSuspendedEvent = z.infer<typeof serverSuspendedSchema>;
 export type ServerReactivatedEvent = z.infer<typeof serverReactivatedSchema>;
+export type ServerUpdatedEvent = z.infer<typeof serverUpdatedSchema>;
+export type ReportCreatedEvent = z.infer<typeof reportCreatedSchema>;
+export type ReportResolvedEvent = z.infer<typeof reportResolvedSchema>;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
 export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
+
+export type CallIncomingEvent = z.infer<typeof callIncomingSchema>;
+
+/** Lo que llega por la cola de voice: llamadas privadas entrantes. */
+export type VoiceEvent = CallIncomingEvent;
 
 /** Lo que llega por la cola de messaging: mensajes de canal y DMs nuevos. */
 export type MessagingEvent = MessageCreatedEvent | DmCreatedEvent;
@@ -112,6 +187,9 @@ export type ServersEvent =
   | ServerDeletedEvent
   | ChannelDeletedEvent
   | ServerSuspendedEvent
-  | ServerReactivatedEvent;
+  | ServerReactivatedEvent
+  | ServerUpdatedEvent
+  | ReportCreatedEvent
+  | ReportResolvedEvent;
 
-export type ConsumedEvent = ServersEvent | MessagingEvent;
+export type ConsumedEvent = ServersEvent | MessagingEvent | VoiceEvent;

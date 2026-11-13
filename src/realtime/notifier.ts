@@ -1,7 +1,7 @@
 import type { Logger } from 'pino';
 import type { Server } from 'socket.io';
 
-import { serverRoom, userRoom } from './rooms.js';
+import { PLATFORM_STATUS_ROOM, serverRoom, userRoom } from './rooms.js';
 
 // Contrato de cada evento: docs/contracts/socket-events.md.
 
@@ -13,9 +13,23 @@ export const MEMBER_REMOVED = 'member.removed';
 export const MEMBER_ADDED = 'member.added';
 export const SERVER_SUSPENDED = 'server.suspended';
 export const SERVER_REACTIVATED = 'server.reactivated';
+export const SERVER_UPDATED = 'server.updated';
 export const DM_ACTIVITY = 'dm.activity';
 export const DM_READ_STATE_UPDATED = 'dm_read_state.updated';
 export const SERVER_DELETED = 'server.deleted';
+export const CHANNEL_NOTIFICATION = 'channel.notification';
+export const NOTIFICATION_SETTINGS_UPDATED = 'notification_settings.updated';
+export const REPORT_CREATED = 'report.created';
+export const REPORT_RESOLVED = 'report.resolved';
+
+/** Una preferencia de notificación tal como quedó (level null y muted false = sin configurar). */
+export interface NotificationSettingChange {
+  scopeType: 'server' | 'channel';
+  scopeId: string;
+  serverId: string;
+  level: 'all' | 'mentions' | 'none' | null;
+  muted: boolean;
+}
 
 export interface ChannelActivity {
   serverId: string;
@@ -27,11 +41,21 @@ export interface ChannelActivity {
 
 /** Lo que cambió en el servidor por un evento ya commiteado, para reflejarlo en los sockets. */
 export type RealtimeEffect =
+  | { type: 'platform.status.updated' }
   | ({ type: 'channel.activity' } & ChannelActivity)
   | { type: 'membership.joined'; userId: string; serverId: string }
   | { type: 'membership.left'; userId: string; serverId: string; reason: string; revokedAt: Date }
   | { type: 'server.closed'; serverId: string }
   | { type: 'server.suspension'; serverId: string; suspended: boolean }
+  /** Nombre, ícono o banner editados: el estado vigente, para todos los miembros. */
+  | {
+      type: 'server.updated';
+      serverId: string;
+      name: string;
+      iconUrl: string | null;
+      bannerUrl: string | null;
+      updatedAt: Date;
+    }
   | {
       type: 'mention.received';
       userId: string;
@@ -40,6 +64,21 @@ export type RealtimeEffect =
       messageId: string;
       authorId: string;
       /** createdAt del mensaje (no el momento de la inserción). */
+      createdAt: Date;
+      /**
+       * Si se muestra como notificación destacada (toast, banner). false: silenciado,
+       * nivel 'none' o no puede ver el canal. Se emite igual: cuenta para el badge.
+       */
+      notify: boolean;
+    }
+  /** Mensaje nuevo en un canal con nivel 'all' para userId (sin mención). Solo ids. */
+  | {
+      type: 'channel.notification';
+      userId: string;
+      serverId: string;
+      channelId: string;
+      messageId: string;
+      authorId: string;
       createdAt: Date;
     }
   /** DM nuevo para el destinatario (userId). */
@@ -50,6 +89,25 @@ export type RealtimeEffect =
       senderId: string;
       messageId: string;
       createdAt: Date;
+    }
+  /** Reporte nuevo: a cada moderador (reviewerIds), conectado en cualquier pestaña. */
+  | {
+      type: 'report.created';
+      reviewerIds: string[];
+      serverId: string;
+      reportId: string;
+      targetType: 'MESSAGE' | 'USER';
+      createdAt: Date;
+    }
+  /** Un moderador cerró un reporte: el resto lo saca de su lista de pendientes. */
+  | {
+      type: 'report.resolved';
+      reviewerIds: string[];
+      serverId: string;
+      reportId: string;
+      status: 'RESOLVED' | 'DISMISSED';
+      resolvedBy: string;
+      resolvedAt: Date;
     }
   /** El punto de lectura de userId en la conversación avanzó (su propio DM). */
   | {
@@ -76,6 +134,8 @@ export interface RealtimeNotifier {
   allRead(userId: string, readAllAt: Date): void;
   /** unreadCount: DMs de la conversación que siguen sin leer después del ack. */
   directRead(userId: string, conversationId: string, lastReadAt: Date, unreadCount: number): void;
+  /** Una preferencia de notificación cambió: a las otras pestañas y dispositivos del usuario. */
+  settingsUpdated(userId: string, setting: NotificationSettingChange): void;
 }
 
 /** Lo único que se usa de Socket.IO: con el redis-adapter alcanza a todas las instancias. */
@@ -108,6 +168,12 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
 
   const apply = (effect: RealtimeEffect): void => {
     switch (effect.type) {
+      case 'platform.status.updated': {
+        attempt(effect.type, {}, () => {
+          io.to(PLATFORM_STATUS_ROOM).emit(effect.type, {});
+        });
+        return;
+      }
       case 'channel.activity': {
         const { serverId, channelId, lastMessageId, lastMessageAt, authorId } = effect;
         attempt(effect.type, { serverId, channelId }, () => {
@@ -174,10 +240,37 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         });
         return;
       }
+      case 'server.updated': {
+        const { serverId, name, iconUrl, bannerUrl, updatedAt } = effect;
+        attempt(SERVER_UPDATED, { serverId }, () => {
+          io.to(serverRoom(serverId)).emit(SERVER_UPDATED, {
+            serverId,
+            name,
+            iconUrl,
+            bannerUrl,
+            updatedAt: updatedAt.toISOString(),
+          });
+        });
+        return;
+      }
       case 'mention.received': {
-        const { userId, serverId, channelId, messageId, authorId, createdAt } = effect;
+        const { userId, serverId, channelId, messageId, authorId, createdAt, notify } = effect;
         attempt(effect.type, { userId, serverId, channelId }, () => {
           io.to(userRoom(userId)).emit(MENTION_RECEIVED, {
+            serverId,
+            channelId,
+            messageId,
+            authorId,
+            createdAt: createdAt.toISOString(),
+            notify,
+          });
+        });
+        return;
+      }
+      case 'channel.notification': {
+        const { userId, serverId, channelId, messageId, authorId, createdAt } = effect;
+        attempt(CHANNEL_NOTIFICATION, { userId, serverId, channelId }, () => {
+          io.to(userRoom(userId)).emit(CHANNEL_NOTIFICATION, {
             serverId,
             channelId,
             messageId,
@@ -197,6 +290,35 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
             createdAt: createdAt.toISOString(),
           });
         });
+        return;
+      }
+      case 'report.created': {
+        const { reviewerIds, serverId, reportId, targetType, createdAt } = effect;
+        for (const userId of reviewerIds) {
+          attempt(REPORT_CREATED, { userId, serverId, reportId }, () => {
+            io.to(userRoom(userId)).emit(REPORT_CREATED, {
+              serverId,
+              reportId,
+              targetType,
+              createdAt: createdAt.toISOString(),
+            });
+          });
+        }
+        return;
+      }
+      case 'report.resolved': {
+        const { reviewerIds, serverId, reportId, status, resolvedBy, resolvedAt } = effect;
+        for (const userId of reviewerIds) {
+          attempt(REPORT_RESOLVED, { userId, serverId, reportId }, () => {
+            io.to(userRoom(userId)).emit(REPORT_RESOLVED, {
+              serverId,
+              reportId,
+              status,
+              resolvedBy,
+              resolvedAt: resolvedAt.toISOString(),
+            });
+          });
+        }
         return;
       }
       case 'dm.read':
@@ -220,6 +342,10 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         io.to(userRoom(userId)).emit(READ_STATE_UPDATED, { readAllAt: readAllAt.toISOString() });
       }),
     directRead: emitDirectRead,
+    settingsUpdated: (userId, setting) =>
+      attempt(NOTIFICATION_SETTINGS_UPDATED, { userId, scopeId: setting.scopeId }, () => {
+        io.to(userRoom(userId)).emit(NOTIFICATION_SETTINGS_UPDATED, setting);
+      }),
   };
 };
 
@@ -229,4 +355,5 @@ export const noopNotifier: RealtimeNotifier = {
   channelRead: () => undefined,
   allRead: () => undefined,
   directRead: () => undefined,
+  settingsUpdated: () => undefined,
 };

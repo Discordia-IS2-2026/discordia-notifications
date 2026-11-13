@@ -9,10 +9,11 @@ No publica eventos en RabbitMQ. Los efectos de tiempo real
 
 ## Colas
 
-| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                            |
-| ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated` |
-| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                         |
+| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                                              |
+| ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated`, `server.updated` |
+| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                                           |
+| `discordia-notifications.voice`     | `discordia.voice` (`RABBITMQ_VOICE_EXCHANGE`)         | `call.incoming`                                                                                                                           |
 
 Ambas colas son durables y tienen su DLQ: `<cola>.dlq`, detrás del exchange
 `discordia.notifications.dlx` (direct, routing key = nombre de la cola).
@@ -71,6 +72,8 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
     es posterior al `occurred_at` existente.
   - Si no había fila, se inserta cerrada con `joined_at = NULL`. Así, un `added` más
     viejo que llegue después no la reabre.
+  - Si se aplicó, borra las preferencias de notificación del usuario en ese servidor
+    (`notification_settings`, ADR 0005). Uno tardío (0 filas) no las toca.
 
 ### `server.deleted`
 
@@ -83,7 +86,8 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
     tienen.
   - **Borrado permanente:** borra los `read_states` y las `mentions` de todos sus
     canales, pone en NULL `last_message_id`/`last_message_at` (messaging ya purgó esos
-    mensajes) y borra su fila de `server_suspensions`. Solo quedan las lápidas (`deleted_servers` y
+    mensajes) y borra sus filas de `server_suspensions` y `server_updates` y todas sus
+    preferencias de notificación (`notification_settings`). Solo quedan las lápidas (`deleted_servers` y
     `channels` con `deleted_at`), que hacen falta para que un evento tardío no reviva
     el servidor ni sus canales.
   - Emite `server.deleted` a `server:{serverId}` y después saca todos los sockets de
@@ -103,6 +107,20 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
 - Emite `server.suspended` / `server.reactivated` a `server:{serverId}` (ver
   `socket-events.md`).
 
+### `server.updated`
+
+- **Campos usados:** `payload.serverId`, `payload.name`, `payload.iconUrl`,
+  `payload.bannerUrl` y `payload.updatedAt`. `changedFields` y `updatedBy` se descartan
+  en el parseo. Contrato del productor: `discordia-infra/contracts/server-settings-contract.md`.
+- **Efecto:** upsert en `server_updates` (`updated_at`) solo si `updatedAt` es posterior
+  al guardado y el servidor no está en `deleted_servers`: una edición que llega tarde
+  después de otra más nueva, o después del borrado, se ignora. Toma el lock del
+  servidor. **No guarda el nombre ni las imágenes:** notifications no muestra datos del
+  servidor (el historial, los avisos y el push llevan solo ids) y la fuente de verdad
+  es discordia-servers. La fila existe solo para ordenar.
+- Si se aplicó, emite `server.updated` a `server:{serverId}` con el estado vigente (ver
+  `socket-events.md`).
+
 ### `channel.deleted`
 
 - **Campos usados:** `payload.serverId`, `payload.channelId` y `payload.deletedAt`.
@@ -110,8 +128,21 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
   `deleted_at = COALESCE(existente, deletedAt)` y
   `server_id = COALESCE(existente, serverId)`. Si el canal no existía, queda una lápida
   sin datos de mensajes.
-- También borra los `read_states` y las `mentions` del canal y su puntero al último mensaje.
+- También borra los `read_states` y las `mentions` del canal y su puntero al último mensaje,
+  y las preferencias de notificación de ese canal (`notification_settings`, ADR 0005).
 - `channelCreatedAt` (aditivo, lo usa messaging para la purga) se descarta al parsear.
+
+### `report.created` / `report.resolved`
+
+- **Campos usados:** `payload.reportId`, `payload.serverId`, `payload.reviewerIds` y,
+  según el evento, `payload.targetType` y `payload.createdAt`, o `payload.status`
+  (`RESOLVED` o `DISMISSED`), `payload.resolvedBy` y `payload.resolvedAt`. Cualquier
+  otro campo se descarta al parsear (servers no manda ni el motivo ni el texto).
+- **Efecto:** ninguno en las tablas: solo se registra el `eventId` en
+  `processed_events`, así una reentrega no avisa dos veces. `reviewerIds` los calcula
+  servers con sus roles (notifications no los conoce).
+- Emite `report.created` o `report.resolved` a `user:{id}` de cada `reviewerIds` (ver
+  `socket-events.md`).
 
 ## discordia-messaging
 
@@ -191,3 +222,60 @@ Mensaje directo nuevo (contrato en `discordia-messaging`,
 - **Bloqueos:** messaging no publica eventos de bloqueo. Los DMs recibidos antes de un
   bloqueo siguen contando como sin leer hasta que se lee la conversación (limitación
   aceptada, ver [ADR 0002](../adr/ADR-0002-dm-notifications.md)).
+
+## discordia-voice
+
+Envoltura igual a la de servers (`discordia-voice/src/call-service.ts`, `publish`): los datos
+de negocio van en `payload`; `eventId` y `type` en la raíz. Exchange `discordia.voice`
+(topic, durable), routing key = `type`. Voice publica también `call.accepted` y
+`call.ended`, y eventos de presencia: **no se enlazan**, la app los recibe por el socket de
+voice.
+
+### `call.incoming`
+
+Llamada privada nueva que empezó a sonar para el destinatario.
+
+```json
+{
+  "eventId": "uuid",
+  "type": "call.incoming",
+  "occurredAt": "ISO",
+  "to": ["uuid del destinatario"],
+  "payload": {
+    "callId": "uuid",
+    "conversationId": "uuid",
+    "callerId": "uuid",
+    "calleeId": "uuid",
+    "caller": { "name": "…", "avatarUrl": null },
+    "expiresAt": "ISO"
+  }
+}
+```
+
+- **Campos usados:** `payload.callId`, `payload.conversationId`, `payload.callerId`,
+  `payload.calleeId` y `payload.expiresAt`. `to`, `occurredAt` y `payload.caller` (nombre y
+  avatar) se descartan: el push no lleva nombres (ADR 0003, punto 4). Se rechaza (DLQ) si
+  `callerId` es igual a `calleeId`.
+- **Efecto:** solo un push al `calleeId` (tipo `call`). No hay proyección ni tablas: la
+  llamada vive en voice. El `eventId` se registra en `processed_events`, así una reentrega no
+  avisa dos veces.
+- **Garantías de voice:** se publica con confirmación y persistente; si el aviso no sale,
+  voice cancela la llamada. Es at-least-once.
+- **Vigencia:** el notifier no manda el push si `expiresAt` ya pasó cuando le toca enviarlo
+  (evento demorado o reintentos), y usa lo que le queda de timbre como TTL.
+
+# Incidentes de plataforma
+
+Origen: módulo de incidentes de discordia-notifications, exchange topic durable `discordia.platform`.
+Routing key: `platform.status.updated`. Cola durable con DLQ:
+`discordia-notifications.platform`. Envelope:
+
+```json
+{ "eventId": "UUID", "type": "platform.status.updated", "payload": {} }
+```
+
+El módulo de incidentes conserva la notificación pendiente en Cassandra hasta el publisher
+confirm de RabbitMQ. Las reentregas se deduplican por `eventId` en `processed_events`.
+No hay proyección de incidentes ni copia de contenido: después del commit se emite
+una invalidación global por Socket.IO. Los eventos tardíos también invalidan;
+los clientes recuperan el estado vigente con REST, por lo que el orden no importa.

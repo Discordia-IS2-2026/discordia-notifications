@@ -13,7 +13,7 @@ import { loggerFor } from '../../src/logging/logger.js';
 import { createRevocationCheck } from '../../src/realtime/revocation.js';
 import type { RevocationCheck } from '../../src/realtime/revocation.js';
 import type { ServerMembershipLookup } from '../../src/realtime/memberships.js';
-import { serverRoom, userRoom } from '../../src/realtime/rooms.js';
+import { PLATFORM_STATUS_ROOM, serverRoom, userRoom } from '../../src/realtime/rooms.js';
 import {
   ROOMS_UNAVAILABLE,
   SOCKET_PATH,
@@ -146,6 +146,7 @@ test('a connected socket joins server:{serverId} for each active membership', as
   const [socket] = await io.in(userRoom(userId)).fetchSockets();
   assert.ok(socket);
   for (const serverId of serverIds) assert.ok(socket.rooms.has(serverRoom(serverId)));
+  assert.ok(socket.rooms.has(PLATFORM_STATUS_ROOM));
 
   const received = once(client, 'ping.server');
   io.to(serverRoom(serverIds[1]!)).emit('ping.server', { ok: true });

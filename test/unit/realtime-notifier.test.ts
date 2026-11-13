@@ -35,7 +35,7 @@ test('channel.activity goes to the server room, without message content', () => 
   ]);
 });
 
-test('mention.received goes to the mentioned user room with ids and createdAt only', () => {
+test('mention.received goes to the mentioned user room with ids, createdAt and notify only', () => {
   const { io, calls } = fakeIo();
   const { logger } = spyLogger();
   const mentionedId = randomUUID();
@@ -52,15 +52,65 @@ test('mention.received goes to the mentioned user room with ids and createdAt on
       messageId,
       authorId,
       createdAt,
+      notify: true,
+    },
+    // Silenciado: se emite igual (cuenta para el badge), con notify: false.
+    {
+      type: 'mention.received',
+      userId: mentionedId,
+      serverId,
+      channelId,
+      messageId,
+      authorId,
+      createdAt,
+      notify: false,
     },
   ]);
+
+  const payload = {
+    serverId,
+    channelId,
+    messageId,
+    authorId,
+    createdAt: '2026-09-30T12:00:00.000Z',
+  };
+  assert.deepEqual(calls, [
+    ['emit', `user:${mentionedId}`, 'mention.received', { ...payload, notify: true }],
+    ['emit', `user:${mentionedId}`, 'mention.received', { ...payload, notify: false }],
+  ]);
+});
+
+test('channel.notification goes to the user room with ids only; settings updates too', () => {
+  const { io, calls } = fakeIo();
+  const notifier = createRealtimeNotifier(io, spyLogger().logger);
+  const userId = randomUUID();
+  const authorId = randomUUID();
+  const messageId = '6c3a1b40-9e7a-11f0-8de9-0242ac120002';
+  const createdAt = new Date('2026-09-30T12:00:00.000Z');
+
+  notifier.publish([
+    { type: 'channel.notification', userId, serverId, channelId, messageId, authorId, createdAt },
+  ]);
+  notifier.settingsUpdated(userId, {
+    scopeType: 'channel',
+    scopeId: channelId,
+    serverId,
+    level: 'all',
+    muted: false,
+  });
 
   assert.deepEqual(calls, [
     [
       'emit',
-      `user:${mentionedId}`,
-      'mention.received',
+      `user:${userId}`,
+      'channel.notification',
       { serverId, channelId, messageId, authorId, createdAt: '2026-09-30T12:00:00.000Z' },
+    ],
+    [
+      'emit',
+      `user:${userId}`,
+      'notification_settings.updated',
+      { scopeType: 'channel', scopeId: channelId, serverId, level: 'all', muted: false },
     ],
   ]);
 });
@@ -219,6 +269,42 @@ test('server suspension changes go to the server room and keep the sockets in it
   ]);
 });
 
+test('server.updated goes only to that server room, with the snapshot and no room changes', () => {
+  const { io, calls } = fakeIo();
+  const { logger, entries } = spyLogger();
+  const updatedAt = new Date('2026-10-29T15:00:00.000Z');
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'server.updated',
+      serverId,
+      name: 'Renamed',
+      iconUrl: null,
+      bannerUrl: 'https://media.test/discordia-media/server_banner/b.webp',
+      updatedAt,
+    },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `server:${serverId}`,
+      'server.updated',
+      {
+        serverId,
+        name: 'Renamed',
+        iconUrl: null,
+        bannerUrl: 'https://media.test/discordia-media/server_banner/b.webp',
+        updatedAt: updatedAt.toISOString(),
+      },
+    ],
+  ]);
+  // Solo tipo de evento e ids en los logs: ni el nombre ni las URLs.
+  assert.deepEqual(entries, [
+    ['debug', { event: 'server.updated', serverId }, 'realtime event sent'],
+  ]);
+});
+
 test('dm.activity goes only to the recipient room, with ids and createdAt', () => {
   const { io, calls } = fakeIo();
   const conversationId = randomUUID();
@@ -300,4 +386,71 @@ test('a failing DM emit is logged as warn with ids only and never throws', () =>
   for (const [, context] of entries) {
     assert.deepEqual(Object.keys(context).sort(), ['conversationId', 'err', 'event', 'userId']);
   }
+});
+
+test('report.created goes to each reviewer room only, with ids and no content', () => {
+  const { io, calls } = fakeIo();
+  const { logger, entries } = spyLogger();
+  const [first, second] = [randomUUID(), randomUUID()];
+  const reportId = randomUUID();
+  const createdAt = new Date('2026-10-31T12:00:00.000Z');
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'report.created',
+      reviewerIds: [first!, second!],
+      serverId,
+      reportId,
+      targetType: 'MESSAGE',
+      createdAt,
+    },
+  ]);
+
+  const body = { serverId, reportId, targetType: 'MESSAGE', createdAt: createdAt.toISOString() };
+  assert.deepEqual(calls, [
+    ['emit', `user:${first}`, 'report.created', body],
+    ['emit', `user:${second}`, 'report.created', body],
+  ]);
+  assert.deepEqual(entries, [
+    [
+      'debug',
+      { event: 'report.created', userId: first, serverId, reportId },
+      'realtime event sent',
+    ],
+    [
+      'debug',
+      { event: 'report.created', userId: second, serverId, reportId },
+      'realtime event sent',
+    ],
+  ]);
+});
+
+test('report.resolved goes to each reviewer room with the closing status', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+  const reviewer = randomUUID();
+  const resolvedBy = randomUUID();
+  const reportId = randomUUID();
+  const resolvedAt = new Date('2026-10-31T13:00:00.000Z');
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'report.resolved',
+      reviewerIds: [reviewer],
+      serverId,
+      reportId,
+      status: 'DISMISSED',
+      resolvedBy,
+      resolvedAt,
+    },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${reviewer}`,
+      'report.resolved',
+      { serverId, reportId, status: 'DISMISSED', resolvedBy, resolvedAt: resolvedAt.toISOString() },
+    ],
+  ]);
 });

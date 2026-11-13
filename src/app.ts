@@ -8,16 +8,21 @@ import { sendJson } from './http/json.js';
 import { requestPathname } from './http/problem-details.js';
 import { withHttpHandling } from './http/request-handler.js';
 import { loggerFor } from './logging/logger.js';
+import { NotificationSettingsController } from './notification-settings/notification-settings.controller.js';
+import type { NotificationSettingsRepository } from './notification-settings/notification-settings.repository.js';
 import { PushController } from './push/push.controller.js';
 import type { PushRepository } from './push/push.repository.js';
 import { ReadStatesController } from './read-states/read-states.controller.js';
 import type { HistoryOptions } from './read-states/read-states.controller.js';
 import type { ReadStatesRepository } from './read-states/read-states.repository.js';
 import type { RealtimeNotifier } from './realtime/notifier.js';
+import { PlatformController } from './platform/controller.js';
+import type { PlatformDependencies } from './platform/controller.js';
 
 const logger = loggerFor('http');
 
 export interface AppDependencies {
+  platform?: PlatformDependencies;
   readiness: ReadinessProbe;
   readStates: ReadStatesRepository;
   /** Emite read_state.updated después de cada ack; sin él, no emite. */
@@ -30,6 +35,8 @@ export interface AppDependencies {
     /** null si el push está deshabilitado (sin VAPID): GET /push/vapid-public-key da 404. */
     vapidPublicKey: string | null;
   };
+  /** API de /notification-settings (ADR 0005). Sin él, esas rutas no existen (404). */
+  notificationSettings?: NotificationSettingsRepository;
 }
 
 /**
@@ -37,14 +44,20 @@ export interface AppDependencies {
  * a este mismo servidor en src/realtime/socket-server.ts y atiende su propio path.
  */
 export const createApp = ({
+  platform,
   readiness,
   readStates,
   realtime,
   history,
   push,
+  notificationSettings,
 }: AppDependencies): http.Server => {
+  const platformController = platform ? new PlatformController(platform) : null;
   const readStatesController = new ReadStatesController(readStates, realtime, history);
   const pushController = push ? new PushController(push.repository, push.vapidPublicKey) : null;
+  const settingsController = notificationSettings
+    ? new NotificationSettingsController(notificationSettings, realtime)
+    : null;
 
   return http.createServer(
     withHttpHandling(async (req, res) => {
@@ -52,6 +65,7 @@ export const createApp = ({
 
       // /docs, /openapi.json, /livez y /readyz no requieren x-user-id.
       if (await serveDocs(req, res, pathname)) return;
+      if (platformController && (await platformController.handle(req, res, pathname))) return;
 
       if (/^\/read-states\/?$/.test(pathname)) {
         await readStatesController.list(req, res);
@@ -90,8 +104,35 @@ export const createApp = ({
         return;
       }
 
+      if (pushController && /^\/push\/devices\/?$/.test(pathname)) {
+        await pushController.devices(req, res);
+        return;
+      }
+
       if (pushController && /^\/push\/preferences\/?$/.test(pathname)) {
         await pushController.preferences(req, res);
+        return;
+      }
+
+      if (settingsController && /^\/notification-settings\/?$/.test(pathname)) {
+        await settingsController.list(req, res);
+        return;
+      }
+
+      if (settingsController && /^\/notification-settings\/effective\/?$/.test(pathname)) {
+        await settingsController.effective(req, res);
+        return;
+      }
+
+      const serverSettingRoute = /^\/notification-settings\/servers\/([^/]+)\/?$/.exec(pathname);
+      if (settingsController && serverSettingRoute) {
+        await settingsController.server(req, res, serverSettingRoute[1]);
+        return;
+      }
+
+      const channelSettingRoute = /^\/notification-settings\/channels\/([^/]+)\/?$/.exec(pathname);
+      if (settingsController && channelSettingRoute) {
+        await settingsController.channel(req, res, channelSettingRoute[1]);
         return;
       }
 

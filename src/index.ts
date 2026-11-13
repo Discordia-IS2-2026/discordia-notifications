@@ -2,8 +2,12 @@ import { createAdapter } from '@socket.io/redis-adapter';
 
 import { createApp } from './app.js';
 import { config } from './config/index.js';
+import * as incidentStore from './platform/repository.js';
+import { incidentEvents } from './platform/publisher.js';
 import { messagingConsumer } from './consumers/messaging.consumer.js';
+import { platformConsumer } from './consumers/platform.consumer.js';
 import { serversConsumer } from './consumers/servers.consumer.js';
+import { voiceConsumer } from './consumers/voice.consumer.js';
 import { dependencyChecks } from './health/dependency-checks.js';
 import { createReadinessProbe } from './health/readiness.js';
 import { disconnectPrisma, prisma } from './infra/database/prisma.js';
@@ -15,7 +19,10 @@ import {
   initRedisClients,
 } from './infra/redis.js';
 import { loggerFor } from './logging/logger.js';
-import { createPushNotifier, noopPushNotifier } from './push/notifier.js';
+import { createNotificationGate } from './notification-settings/notification-gate.js';
+import { createNotificationSettingsRepository } from './notification-settings/notification-settings.repository.js';
+import { createExpoPushSender } from './push/expo-push-sender.js';
+import { createPushNotifier } from './push/notifier.js';
 import { createPushRepository } from './push/push.repository.js';
 import { createWebPushSender } from './push/web-push-sender.js';
 import { createReadStatesRepository } from './read-states/read-states.repository.js';
@@ -23,6 +30,7 @@ import { createServerMembershipLookup } from './realtime/memberships.js';
 import { createRealtimeNotifier } from './realtime/notifier.js';
 import { createRevocationCheck } from './realtime/revocation.js';
 import { ADAPTER_KEY, createSocketServer } from './realtime/socket-server.js';
+import { createChannelVisibility, unavailableVisibility } from './visibility/channel-visibility.js';
 
 const logger = loggerFor('bootstrap');
 
@@ -45,27 +53,56 @@ const main = async (): Promise<void> => {
   });
   const realtime = createRealtimeNotifier(io, loggerFor('realtime'));
 
-  // Push opcional: sin VAPID no se manda nada, pero la API de suscripciones y
-  // preferencias sigue andando. /readyz no depende de esto.
+  // Web Push opcional: sin VAPID no se manda a los navegadores, pero la API de
+  // suscripciones y preferencias sigue andando y los dispositivos mobile (Expo
+  // Push, que no necesita configuración) siguen recibiendo. /readyz no depende de esto.
   const pushRepository = createPushRepository(prisma);
-  const { vapid } = config.push;
+  const { vapid, expoAccessToken } = config.push;
   if (!vapid) {
     logger.warn(
       { missing: config.push.missing },
-      'push notifications disabled: VAPID not configured',
+      'web push disabled: VAPID not configured (mobile push still enabled)',
     );
   }
-  const push = vapid
-    ? createPushNotifier({
-        repository: pushRepository,
-        sender: createWebPushSender(vapid),
-        logger: loggerFor('push'),
+  const expoPush = createExpoPushSender({
+    logger: loggerFor('expo-push'),
+    removeTarget: (id) => pushRepository.deleteTarget(id),
+    accessToken: expoAccessToken,
+  });
+  const push = createPushNotifier({
+    repository: pushRepository,
+    sender: vapid ? createWebPushSender(vapid) : null,
+    expo: expoPush,
+    logger: loggerFor('push'),
+  });
+
+  // Notificaciones destacadas de mensajes de canal: preferencias + quién puede ver el
+  // canal, según servers (ADR 0005). Sin SERVERS_SERVICE_URL no se sabe, y no se
+  // notifica nada destacado (fail-closed); los no leídos y las menciones siguen igual.
+  // /readyz lo reporta (servers_url: unavailable) y el gate avisa cada bloqueo.
+  if (!config.servers.url) {
+    logger.warn('SERVERS_SERVICE_URL not configured: channel notifications disabled (fail-closed)');
+  }
+  const visibility = config.servers.url
+    ? createChannelVisibility({
+        baseUrl: config.servers.url,
+        internalToken: config.servers.internalToken,
+        logger: loggerFor('channel-visibility'),
       })
-    : noopPushNotifier;
+    : unavailableVisibility;
+  const gate = createNotificationGate({
+    visibility,
+    realtime,
+    push,
+    logger: loggerFor('notification-gate'),
+  });
 
   // Consumidores registrados antes de start(): se aplican en cada (re)conexión.
   // El prefetch (10) lo fija RabbitMQConnection sobre el channel compartido.
   const rabbitmq = new RabbitMQConnection(config.rabbitmq.url, loggerFor('rabbitmq'));
+  await rabbitmq.addSetup(
+    platformConsumer({ db: prisma, realtime, logger: loggerFor('platform-consumer') }),
+  );
   await rabbitmq.addSetup(
     serversConsumer({
       db: prisma,
@@ -81,20 +118,44 @@ const main = async (): Promise<void> => {
       logger: loggerFor('messaging-consumer'),
       realtime,
       push,
+      gate,
+    }),
+  );
+  await rabbitmq.addSetup(
+    voiceConsumer({
+      db: prisma,
+      exchange: config.rabbitmq.voiceExchange,
+      logger: loggerFor('voice-consumer'),
+      push,
     }),
   );
   await rabbitmq.start();
+  incidentEvents.start();
 
   const readiness = createReadinessProbe(
-    dependencyChecks({ prisma, rabbitmq, redis: getRedisPubClient() }),
+    {
+      ...dependencyChecks({
+        prisma,
+        rabbitmq,
+        redis: getRedisPubClient(),
+        serversUrl: config.servers.url,
+      }),
+      cassandra: incidentStore.pingIncidentStore,
+    },
     loggerFor('readiness'),
   );
   const server = createApp({
+    platform: {
+      repository: incidentStore,
+      jwtSecret: config.jwtSecret,
+      isTokenRevoked: createRevocationCheck(getRedisPubClient(), loggerFor('platform-revocation')),
+    },
     readiness,
     readStates: createReadStatesRepository(prisma),
     realtime,
     history: { days: config.history.days },
     push: { repository: pushRepository, vapidPublicKey: vapid?.publicKey ?? null },
+    notificationSettings: createNotificationSettingsRepository(prisma),
   });
   io.attach(server);
 
@@ -123,8 +184,13 @@ const main = async (): Promise<void> => {
       await io.close();
       // Después de cerrar los sockets: el adapter usa Redis hasta ese momento.
       await rabbitmq.close();
-      // Los push en curso usan la base: antes de desconectar Prisma.
+      await incidentEvents.close();
+      await incidentStore.closeIncidentStore();
+      // Los push en curso usan la base: antes de desconectar Prisma. Los receipts
+      // de Expo pendientes se cancelan (best effort, en memoria).
+      await gate.drain();
       await push.drain();
+      expoPush.close();
       await closeRedisClients();
       await disconnectPrisma();
       logger.info('shutdown complete');
