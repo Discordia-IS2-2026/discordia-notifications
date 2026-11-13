@@ -223,7 +223,6 @@ Mensaje directo nuevo (contrato en `discordia-messaging`,
   bloqueo siguen contando como sin leer hasta que se lee la conversación (limitación
   aceptada, ver [ADR 0002](../adr/ADR-0002-dm-notifications.md)).
 
-
 ## discordia-voice
 
 Envoltura igual a la de servers (`discordia-voice/src/call-service.ts`, `publish`): los datos
