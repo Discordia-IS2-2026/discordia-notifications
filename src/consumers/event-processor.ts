@@ -172,6 +172,14 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
         ],
       };
     }
+    // Aislamiento temporal: no hay nada que proyectar, solo se reenvía el aviso
+    // (processed_events evita reemitir un eventId repetido). Los dos tipos dan el
+    // mismo aviso: el cliente vuelve a pedir el estado y no se fía del evento.
+    case 'member.timeout.updated':
+    case 'member.timeout.expired': {
+      const { serverId, userId } = event.payload;
+      return { changed: 1, effects: [{ type: 'member.timeout.changed', serverId, userId }] };
+    }
     case 'report.resolved': {
       const { reviewerIds, serverId, reportId, status, resolvedBy, resolvedAt } = event.payload;
       return {

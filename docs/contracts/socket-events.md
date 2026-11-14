@@ -43,6 +43,8 @@ Errores de handshake (`connect_error`, `error.message`):
     los sockets salen de esa room.
   - `server.suspended` / `server.reactivated`: los sockets **siguen** en la room.
   - `server.updated`: se emite `server.updated` a `server:{serverId}`; no mueve rooms.
+  - `member.timeout.*`: se emite `member.timeout.changed` a `server:{serverId}` y
+    `user:{userId}`; no mueve rooms.
 - **Varias instancias:** las rooms y los emits pasan por el redis-adapter (key
   `discordia-notifications`), así que alcanzan a los sockets de todas las instancias.
 
@@ -304,6 +306,31 @@ una conversación como canal.
 ```json
 { "serverId": "uuid", "reportId": "uuid", "targetType": "MESSAGE", "createdAt": "2026-10-31T12:00:00.000Z" }
 { "serverId": "uuid", "reportId": "uuid", "status": "DISMISSED", "resolvedBy": "uuid", "resolvedAt": "2026-10-31T13:00:00.000Z" }
+```
+
+### `member.timeout.changed`
+
+- **Rooms:** `server:{serverId}` y `user:{userId}` (el afectado), en una sola emisión.
+  Socket.IO entrega una vez por socket aunque esté en las dos.
+  - `server:{serverId}` llega a los moderadores (y al resto de los miembros
+    conectados), para que actualicen la marca de la lista de miembros.
+  - `user:{userId}` cubre al afectado aunque su socket no esté en la room del
+    servidor: puede estar en la ventana del handshake, o haberse ido del servidor
+    (el aislamiento sobrevive a irse).
+- **Cuándo:** después del commit de un `member.timeout.updated` (aislar, reemplazar o
+  levantar) o de un `member.timeout.expired` (vencimiento) de discordia-servers. No se
+  reemite si el `eventId` ya estaba procesado.
+- **Uso:** es solo un aviso. No trae `until` ni dice si quedó aislado o no, porque
+  `expired` puede llegar viejo. El cliente vuelve a pedir el estado:
+  - el afectado recarga `GET /servers/{serverId}/channels` (`effectivePermissions`
+    sin `SEND_MESSAGES` = aislado) y su fila de `GET /servers/{serverId}/members`
+    (`timedOutUntil`);
+  - los moderadores recargan `GET /servers/{serverId}/members` (`timedOutUntil` de
+    `userId`).
+  - Si el socket estaba caído, el próximo GET ya trae el estado vigente.
+
+```json
+{ "serverId": "uuid", "userId": "uuid" }
 ```
 
 ## Garantías

@@ -332,6 +332,8 @@ test('servers and messaging consumers bind their own queues to the expected rout
       'server.updated',
       'report.created',
       'report.resolved',
+      'member.timeout.updated',
+      'member.timeout.expired',
     ],
   );
   // Solo dm.created de los DMs: dm.updated, dm.deleted y dm.reaction.* traen content.

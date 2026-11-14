@@ -21,6 +21,8 @@ export const SERVERS_ROUTING_KEYS = [
   'server.updated',
   'report.created',
   'report.resolved',
+  'member.timeout.updated',
+  'member.timeout.expired',
 ] as const;
 
 export interface ServersConsumerOptions {
@@ -35,7 +37,7 @@ export interface ServersConsumerOptions {
   retry?: RetryPolicy;
 }
 
-/** Membresías, servidores (estado y configuración), canales borrados y reportes, desde discordia-servers. */
+/** Membresías, servidores (estado y configuración), canales borrados, reportes y aislamientos, desde discordia-servers. */
 export const serversConsumer = ({
   db,
   exchange,

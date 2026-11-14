@@ -99,6 +99,20 @@ export const reportResolvedSchema = serversEnvelope(
   }),
 );
 
+// Aislamiento temporal de un miembro (US "Silenciar temporalmente"). Solo avisos:
+// `until` se acepta pero se descarta (null = levantado); expired puede llegar viejo
+// (el aislamiento se reemplazó por otro más largo), así que no significa "ya no
+// está aislado". El cliente vuelve a pedir el estado a servers.
+export const memberTimeoutUpdatedSchema = serversEnvelope(
+  'member.timeout.updated',
+  z.object({ serverId: id, userId: id }),
+);
+
+export const memberTimeoutExpiredSchema = serversEnvelope(
+  'member.timeout.expired',
+  z.object({ serverId: id, userId: id }),
+);
+
 // --- discordia-messaging: evento plano, sin envoltura ---
 
 export const messageCreatedSchema = z.object({
@@ -170,6 +184,8 @@ export type ServerReactivatedEvent = z.infer<typeof serverReactivatedSchema>;
 export type ServerUpdatedEvent = z.infer<typeof serverUpdatedSchema>;
 export type ReportCreatedEvent = z.infer<typeof reportCreatedSchema>;
 export type ReportResolvedEvent = z.infer<typeof reportResolvedSchema>;
+export type MemberTimeoutUpdatedEvent = z.infer<typeof memberTimeoutUpdatedSchema>;
+export type MemberTimeoutExpiredEvent = z.infer<typeof memberTimeoutExpiredSchema>;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
 export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
 
@@ -190,6 +206,8 @@ export type ServersEvent =
   | ServerReactivatedEvent
   | ServerUpdatedEvent
   | ReportCreatedEvent
-  | ReportResolvedEvent;
+  | ReportResolvedEvent
+  | MemberTimeoutUpdatedEvent
+  | MemberTimeoutExpiredEvent;
 
 export type ConsumedEvent = ServersEvent | MessagingEvent | VoiceEvent;
