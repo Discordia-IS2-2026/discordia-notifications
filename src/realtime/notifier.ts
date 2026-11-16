@@ -21,6 +21,7 @@ export const CHANNEL_NOTIFICATION = 'channel.notification';
 export const NOTIFICATION_SETTINGS_UPDATED = 'notification_settings.updated';
 export const REPORT_CREATED = 'report.created';
 export const REPORT_RESOLVED = 'report.resolved';
+export const MEMBER_TIMEOUT_CHANGED = 'member.timeout.changed';
 
 /** Una preferencia de notificación tal como quedó (level null y muted false = sin configurar). */
 export interface NotificationSettingChange {
@@ -109,6 +110,11 @@ export type RealtimeEffect =
       resolvedBy: string;
       resolvedAt: Date;
     }
+  /**
+   * El aislamiento temporal de userId en serverId cambió (aislado, reemplazado,
+   * levantado o vencido). Solo ids: el cliente vuelve a pedir el estado.
+   */
+  | { type: 'member.timeout.changed'; serverId: string; userId: string }
   /** El punto de lectura de userId en la conversación avanzó (su propio DM). */
   | {
       type: 'dm.read';
@@ -319,6 +325,21 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
             });
           });
         }
+        return;
+      }
+      case 'member.timeout.changed': {
+        const { serverId, userId } = effect;
+        // Una sola emisión a las dos rooms: Socket.IO entrega una vez por socket
+        // aunque esté en ambas. server:{id} llega a los moderadores (y al resto de
+        // los miembros) para actualizar la lista; user:{id} cubre al afectado aunque
+        // su socket no esté en la room del servidor (ventana del handshake, o ya no
+        // es miembro: el aislamiento sobrevive a irse del servidor).
+        attempt(MEMBER_TIMEOUT_CHANGED, { serverId, userId }, () => {
+          io.to([serverRoom(serverId), userRoom(userId)]).emit(MEMBER_TIMEOUT_CHANGED, {
+            serverId,
+            userId,
+          });
+        });
         return;
       }
       case 'dm.read':

@@ -10,6 +10,8 @@ import {
   messageCreatedSchema,
   reportCreatedSchema,
   reportResolvedSchema,
+  memberTimeoutUpdatedSchema,
+  memberTimeoutExpiredSchema,
   serverDeletedSchema,
   serverReactivatedSchema,
   serverSuspendedSchema,
@@ -80,6 +82,8 @@ export const parseServersEvent: EventParser<ServersEvent> = createParser<Servers
   'server.updated': serverUpdatedSchema,
   'report.created': reportCreatedSchema,
   'report.resolved': reportResolvedSchema,
+  'member.timeout.updated': memberTimeoutUpdatedSchema,
+  'member.timeout.expired': memberTimeoutExpiredSchema,
 });
 
 export const parseMessagingEvent: EventParser<MessagingEvent> = createParser<MessagingEvent>({

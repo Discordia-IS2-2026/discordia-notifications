@@ -9,11 +9,11 @@ No publica eventos en RabbitMQ. Los efectos de tiempo real
 
 ## Colas
 
-| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                                              |
-| ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated`, `server.updated` |
-| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                                           |
-| `discordia-notifications.voice`     | `discordia.voice` (`RABBITMQ_VOICE_EXCHANGE`)         | `call.incoming`                                                                                                                           |
+| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                                                                                                                                       |
+| ----------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated`, `server.updated`, `report.created`, `report.resolved`, `member.timeout.updated`, `member.timeout.expired` |
+| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                                                                                                                                    |
+| `discordia-notifications.voice`     | `discordia.voice` (`RABBITMQ_VOICE_EXCHANGE`)         | `call.incoming`                                                                                                                                                                                                                    |
 
 Ambas colas son durables y tienen su DLQ: `<cola>.dlq`, detrás del exchange
 `discordia.notifications.dlx` (direct, routing key = nombre de la cola).
@@ -143,6 +143,18 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
   servers con sus roles (notifications no los conoce).
 - Emite `report.created` o `report.resolved` a `user:{id}` de cada `reviewerIds` (ver
   `socket-events.md`).
+
+### `member.timeout.updated` / `member.timeout.expired`
+
+- **Campos usados:** `payload.serverId` y `payload.userId`. `payload.until` (solo en
+  `updated`; `null` = levantado) se descarta al parsear.
+- **Por qué no se usa `until`:** `expired` es diferido y puede llegar viejo (por
+  ejemplo, si el aislamiento se reemplazó por otro más largo). Ninguno de los dos
+  significa por sí solo "aislado" o "ya no aislado".
+- **Efecto:** ninguno en las tablas. Solo se registra el `eventId` en
+  `processed_events`, así una reentrega no avisa dos veces. Tampoco genera
+  notificaciones persistentes ni push.
+- Emite `member.timeout.changed` (ver `socket-events.md`).
 
 ## discordia-messaging
 
