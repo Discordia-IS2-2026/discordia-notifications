@@ -175,6 +175,63 @@ export const callIncomingSchema = z
     },
   );
 
+// --- discordia-users: { eventId, type, occurredAt, payload: {...} } (US Amigos) ---
+// Users los publica desde su outbox (ver discordia-users/docs/EVENTOS_RABBITMQ.md).
+// Solo ids: nada de nombres ni avatares. Son avisos: el cliente vuelve a pedir
+// GET /users/me/friends, así que no importa si llegan fuera de orden.
+const usersEnvelope = serversEnvelope;
+
+const differentUsers =
+  (a: string, b: string) =>
+  (payload: Record<string, unknown>): boolean =>
+    String(payload[a]).toLowerCase() !== String(payload[b]).toLowerCase();
+
+export const friendRequestCreatedSchema = usersEnvelope(
+  'friend.request.created',
+  z
+    .object({ requesterId: id, addresseeId: id, createdAt: timestamp })
+    .refine(differentUsers('requesterId', 'addresseeId'), {
+      message: 'requesterId and addresseeId must differ',
+      path: ['addresseeId'],
+    }),
+);
+
+// requesterId: quien mandó la solicitud. addresseeId: quien la aceptó.
+export const friendRequestAcceptedSchema = usersEnvelope(
+  'friend.request.accepted',
+  z
+    .object({ requesterId: id, addresseeId: id, acceptedAt: timestamp })
+    .refine(differentUsers('requesterId', 'addresseeId'), {
+      message: 'requesterId and addresseeId must differ',
+      path: ['addresseeId'],
+    }),
+);
+
+// userId: quien la borró. reason se acepta para validar el contrato, pero al otro
+// usuario no se le reenvía (no se le avisa "te rechazaron").
+export const friendRemovedSchema = usersEnvelope(
+  'friend.removed',
+  z
+    .object({
+      userId: id,
+      otherUserId: id,
+      reason: z.enum(['declined', 'cancelled', 'removed']),
+      removedAt: timestamp,
+    })
+    .refine(differentUsers('userId', 'otherUserId'), {
+      message: 'userId and otherUserId must differ',
+      path: ['otherUserId'],
+    }),
+);
+
+export type FriendRequestCreatedEvent = z.infer<typeof friendRequestCreatedSchema>;
+export type FriendRequestAcceptedEvent = z.infer<typeof friendRequestAcceptedSchema>;
+export type FriendRemovedEvent = z.infer<typeof friendRemovedSchema>;
+
+/** Lo que llega por la cola de users: cambios de amistad. */
+export type UsersEvent =
+  FriendRequestCreatedEvent | FriendRequestAcceptedEvent | FriendRemovedEvent;
+
 export type MembershipAddedEvent = z.infer<typeof membershipAddedSchema>;
 export type MembershipRevokedEvent = z.infer<typeof membershipRevokedSchema>;
 export type ServerDeletedEvent = z.infer<typeof serverDeletedSchema>;
@@ -210,4 +267,4 @@ export type ServersEvent =
   | MemberTimeoutUpdatedEvent
   | MemberTimeoutExpiredEvent;
 
-export type ConsumedEvent = ServersEvent | MessagingEvent | VoiceEvent;
+export type ConsumedEvent = ServersEvent | MessagingEvent | VoiceEvent | UsersEvent;

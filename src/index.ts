@@ -7,6 +7,7 @@ import { incidentEvents } from './platform/publisher.js';
 import { messagingConsumer } from './consumers/messaging.consumer.js';
 import { platformConsumer } from './consumers/platform.consumer.js';
 import { serversConsumer } from './consumers/servers.consumer.js';
+import { usersConsumer } from './consumers/users.consumer.js';
 import { voiceConsumer } from './consumers/voice.consumer.js';
 import { dependencyChecks } from './health/dependency-checks.js';
 import { createReadinessProbe } from './health/readiness.js';
@@ -127,6 +128,14 @@ const main = async (): Promise<void> => {
       exchange: config.rabbitmq.voiceExchange,
       logger: loggerFor('voice-consumer'),
       push,
+    }),
+  );
+  await rabbitmq.addSetup(
+    usersConsumer({
+      db: prisma,
+      exchange: config.rabbitmq.usersExchange,
+      logger: loggerFor('users-consumer'),
+      realtime,
     }),
   );
   await rabbitmq.start();

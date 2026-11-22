@@ -22,6 +22,17 @@ export const NOTIFICATION_SETTINGS_UPDATED = 'notification_settings.updated';
 export const REPORT_CREATED = 'report.created';
 export const REPORT_RESOLVED = 'report.resolved';
 export const MEMBER_TIMEOUT_CHANGED = 'member.timeout.changed';
+export const FRIEND_UPDATED = 'friend.updated';
+
+/**
+ * Qué le pasó a la amistad, visto por quien recibe el aviso (US Amigos):
+ * - request_received: userId me mandó una solicitud;
+ * - request_sent: le mandé una a userId (para mis otras pestañas y dispositivos);
+ * - request_accepted: userId y yo pasamos a ser amigos (acepté yo o aceptó él);
+ * - removed: ya no hay relación con userId (rechazo, cancelación o eliminación;
+ *   no se dice cuál, para no avisarle a nadie "te rechazaron").
+ */
+export type FriendUpdateKind = 'request_received' | 'request_sent' | 'request_accepted' | 'removed';
 
 /** Una preferencia de notificación tal como quedó (level null y muted false = sin configurar). */
 export interface NotificationSettingChange {
@@ -115,6 +126,15 @@ export type RealtimeEffect =
    * levantado o vencido). Solo ids: el cliente vuelve a pedir el estado.
    */
   | { type: 'member.timeout.changed'; serverId: string; userId: string }
+  /**
+   * Cambio de amistad: un aviso por destinatario, cada uno con el otro usuario
+   * (userId) desde su punto de vista. Solo ids: el cliente vuelve a pedir la lista.
+   */
+  | {
+      type: 'friend.updated';
+      notices: ReadonlyArray<{ recipientId: string; kind: FriendUpdateKind; userId: string }>;
+      at: Date;
+    }
   /** El punto de lectura de userId en la conversación avanzó (su propio DM). */
   | {
       type: 'dm.read';
@@ -340,6 +360,15 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
             userId,
           });
         });
+        return;
+      }
+      case 'friend.updated': {
+        const at = effect.at.toISOString();
+        for (const { recipientId, kind, userId } of effect.notices) {
+          attempt(FRIEND_UPDATED, { userId: recipientId, otherUserId: userId }, () => {
+            io.to(userRoom(recipientId)).emit(FRIEND_UPDATED, { kind, userId, at });
+          });
+        }
         return;
       }
       case 'dm.read':

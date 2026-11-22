@@ -14,6 +14,7 @@ export interface AppConfig {
     messagingExchange: string;
     serversExchange: string;
     voiceExchange: string;
+    usersExchange: string;
   };
   redis: {
     url: string;
@@ -139,6 +140,7 @@ export const loadConfig = (env: Env): AppConfig => ({
     messagingExchange: env.RABBITMQ_MESSAGING_EXCHANGE || 'discordia.messaging',
     serversExchange: env.RABBITMQ_SERVERS_EXCHANGE || 'discordia.servers',
     voiceExchange: env.RABBITMQ_VOICE_EXCHANGE || 'discordia.voice',
+    usersExchange: env.RABBITMQ_USERS_EXCHANGE || 'discordia.users',
   },
   redis: {
     url: requiredEnv(env, 'REDIS_URL'),

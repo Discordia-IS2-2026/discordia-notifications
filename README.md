@@ -281,6 +281,10 @@ socket.on('dm_read_state.updated', (event) => console.log('dm read', event));
     contenido del mensaje.
   - `discordia-notifications.voice` ← `discordia.voice`: `call.incoming` (push de llamada
     privada entrante con la app cerrada). No se enlazan `call.accepted` ni `call.ended`.
+  - `discordia-notifications.users` ← `discordia.users`: `friend.request.created`,
+    `friend.request.accepted` y `friend.removed` (US Amigos). Emite `friend.updated` por
+    socket a los dos usuarios (`src/consumers/users.consumer.ts` y `projectUsersEvent` en
+    `src/consumers/event-processor.ts`).
 - Cada evento se aplica en una transacción junto con su `eventId` en `processed_events`
   (idempotencia), y se ackea después del commit. Los eventos inválidos van directo a la
   DLQ. Los fallos transitorios se reintentan 3 veces con backoff y después van a la DLQ.
@@ -328,6 +332,7 @@ retrocede.
 | `RABBITMQ_MESSAGING_EXCHANGE` | no        | `discordia.messaging` | Exchange de eventos de messaging                            |
 | `RABBITMQ_SERVERS_EXCHANGE`   | no        | `discordia.servers`   | Exchange de eventos de servers                              |
 | `RABBITMQ_VOICE_EXCHANGE`     | no        | `discordia.voice`     | Exchange de eventos de voice (llamadas privadas)            |
+| `RABBITMQ_USERS_EXCHANGE`     | no        | `discordia.users`     | Exchange de eventos de users (amigos)                       |
 | `NOTIFICATION_HISTORY_DAYS`   | no        | `30`                  | Ventana del centro de notificaciones, en días (entero >= 1) |
 | `VAPID_PUBLIC_KEY`            | no        |                       | Clave pública VAPID. Sin las tres, push deshabilitado       |
 | `VAPID_PRIVATE_KEY`           | no        |                       | Clave privada VAPID (secreto)                               |

@@ -4,6 +4,7 @@ import type {
   MessageCreatedEvent,
   MessagingEvent,
   ServersEvent,
+  UsersEvent,
   VoiceEvent,
 } from '../events/schemas.js';
 import {
@@ -333,3 +334,63 @@ export const projectVoiceEvent: Projection<VoiceEvent> = async (_tx, event) => (
     },
   ],
 });
+
+/**
+ * Eventos de amistad de discordia-users (US Amigos): un aviso friend.updated a
+ * cada uno de los dos usuarios (a todas sus pestañas y dispositivos), cada uno
+ * con el otro usuario desde su punto de vista. No hay nada que proyectar: cuenta
+ * como aplicado por la fila de processed_events, así una reentrega no avisa dos
+ * veces.
+ */
+export const projectUsersEvent: Projection<UsersEvent> = async (_tx, event) => {
+  switch (event.type) {
+    case 'friend.request.created': {
+      const { requesterId, addresseeId, createdAt } = event.payload;
+      return {
+        changed: 1,
+        effects: [
+          {
+            type: 'friend.updated',
+            at: createdAt,
+            notices: [
+              { recipientId: addresseeId, kind: 'request_received', userId: requesterId },
+              { recipientId: requesterId, kind: 'request_sent', userId: addresseeId },
+            ],
+          },
+        ],
+      };
+    }
+    case 'friend.request.accepted': {
+      const { requesterId, addresseeId, acceptedAt } = event.payload;
+      return {
+        changed: 1,
+        effects: [
+          {
+            type: 'friend.updated',
+            at: acceptedAt,
+            notices: [
+              { recipientId: requesterId, kind: 'request_accepted', userId: addresseeId },
+              { recipientId: addresseeId, kind: 'request_accepted', userId: requesterId },
+            ],
+          },
+        ],
+      };
+    }
+    case 'friend.removed': {
+      const { userId, otherUserId, removedAt } = event.payload;
+      return {
+        changed: 1,
+        effects: [
+          {
+            type: 'friend.updated',
+            at: removedAt,
+            notices: [
+              { recipientId: otherUserId, kind: 'removed', userId },
+              { recipientId: userId, kind: 'removed', userId: otherUserId },
+            ],
+          },
+        ],
+      };
+    }
+  }
+};

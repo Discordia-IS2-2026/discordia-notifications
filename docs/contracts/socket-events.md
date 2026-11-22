@@ -333,6 +333,26 @@ una conversación como canal.
 { "serverId": "uuid", "userId": "uuid" }
 ```
 
+### `friend.updated`
+
+- **Room:** `user:{id}` de cada uno de los dos usuarios, con una emisión por usuario.
+- **Cuándo:** después de procesar un `friend.request.created`, `friend.request.accepted` o
+  `friend.removed` de discordia-users (US Amigos). No se reemite si el `eventId` ya estaba
+  procesado.
+- **`kind`**, desde el punto de vista de quien lo recibe:
+  - `request_received`: `userId` me mandó una solicitud (el cliente muestra el aviso y
+    suma el contador de pendientes).
+  - `request_sent`: le mandé una a `userId` desde otra pestaña o dispositivo.
+  - `request_accepted`: `userId` y yo pasamos a ser amigos.
+  - `removed`: ya no hay relación con `userId`. No dice si fue un rechazo, una
+    cancelación o una eliminación.
+- **Uso:** es un aviso. El cliente vuelve a pedir `GET /users/me/friends` (los eventos
+  pueden llegar fuera de orden) y resuelve el nombre de `userId` con la API de users.
+
+```json
+{ "kind": "request_received", "userId": "uuid", "at": "ISO" }
+```
+
 ## Garantías
 
 - Los emits van siempre después del commit, nunca dentro de la transacción.
