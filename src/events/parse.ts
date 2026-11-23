@@ -5,6 +5,9 @@ import {
   channelDeletedSchema,
   platformStatusUpdatedSchema,
   dmCreatedSchema,
+  friendRemovedSchema,
+  friendRequestAcceptedSchema,
+  friendRequestCreatedSchema,
   membershipAddedSchema,
   membershipRevokedSchema,
   messageCreatedSchema,
@@ -18,7 +21,7 @@ import {
   serverUpdatedSchema,
 } from './schemas.js';
 
-import type { MessagingEvent, ServersEvent, VoiceEvent } from './schemas.js';
+import type { MessagingEvent, ServersEvent, UsersEvent, VoiceEvent } from './schemas.js';
 import type { PlatformStatusUpdatedEvent } from './schemas.js';
 
 export type ParseResult<E> =
@@ -97,4 +100,10 @@ export const parseVoiceEvent: EventParser<VoiceEvent> = createParser<VoiceEvent>
 
 export const parsePlatformEvent = createParser<PlatformStatusUpdatedEvent>({
   'platform.status.updated': platformStatusUpdatedSchema,
+});
+
+export const parseUsersEvent: EventParser<UsersEvent> = createParser<UsersEvent>({
+  'friend.request.created': friendRequestCreatedSchema,
+  'friend.request.accepted': friendRequestAcceptedSchema,
+  'friend.removed': friendRemovedSchema,
 });

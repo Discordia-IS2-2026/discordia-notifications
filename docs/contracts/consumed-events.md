@@ -14,8 +14,9 @@ No publica eventos en RabbitMQ. Los efectos de tiempo real
 | `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated`, `server.updated`, `report.created`, `report.resolved`, `member.timeout.updated`, `member.timeout.expired` |
 | `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                                                                                                                                    |
 | `discordia-notifications.voice`     | `discordia.voice` (`RABBITMQ_VOICE_EXCHANGE`)         | `call.incoming`                                                                                                                                                                                                                    |
+| `discordia-notifications.users`     | `discordia.users` (`RABBITMQ_USERS_EXCHANGE`)         | `friend.request.created`, `friend.request.accepted`, `friend.removed`                                                                                                                                                              |
 
-Ambas colas son durables y tienen su DLQ: `<cola>.dlq`, detrás del exchange
+Todas las colas son durables y tienen su DLQ: `<cola>.dlq`, detrás del exchange
 `discordia.notifications.dlx` (direct, routing key = nombre de la cola).
 
 ## Garantías y manejo de errores
@@ -275,6 +276,48 @@ Llamada privada nueva que empezó a sonar para el destinatario.
   voice cancela la llamada. Es at-least-once.
 - **Vigencia:** el notifier no manda el push si `expiresAt` ya pasó cuando le toca enviarlo
   (evento demorado o reintentos), y usa lo que le queda de timbre como TTL.
+
+## discordia-users
+
+US Amigos. Users publica desde su outbox (`discordia-users/app/core/events.py`, ver
+`discordia-users/docs/EVENTOS_RABBITMQ.md`). La envoltura es igual a la de voice:
+`{ eventId, type, occurredAt, payload }`. Exchange `discordia.users` (topic, durable),
+routing key = `type`, mensajes persistentes y con confirmación. Es at-least-once y **sin
+orden garantizado**: los eventos son avisos y el cliente vuelve a pedir
+`GET /users/me/friends`.
+
+### `friend.request.created`
+
+```json
+{
+  "eventId": "uuid",
+  "type": "friend.request.created",
+  "occurredAt": "ISO",
+  "payload": { "requesterId": "uuid", "addresseeId": "uuid", "createdAt": "ISO" }
+}
+```
+
+- **Efecto:** `friend.updated` `request_received` al `addresseeId` y `request_sent` al
+  `requesterId` (sus otras pestañas y dispositivos).
+- Se rechaza (DLQ) si `requesterId` es igual a `addresseeId`.
+
+### `friend.request.accepted`
+
+`payload: { requesterId, addresseeId, acceptedAt }`. `requesterId` mandó la solicitud y
+`addresseeId` la aceptó (a mano, o mandando una solicitud cruzada).
+
+- **Efecto:** `friend.updated` `request_accepted` a los dos, cada uno con el otro.
+
+### `friend.removed`
+
+`payload: { userId, otherUserId, reason, removedAt }`. `userId` la borró. `reason` es
+`declined`, `cancelled` o `removed`.
+
+- **Efecto:** `friend.updated` `removed` a los dos. `reason` se valida pero **no se
+  reenvía**: no se le avisa a nadie "te rechazaron".
+
+En los tres: no hay proyección ni tablas (las amistades viven en users). El `eventId` se
+registra en `processed_events`, así una reentrega no avisa dos veces.
 
 # Incidentes de plataforma
 
