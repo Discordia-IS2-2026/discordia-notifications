@@ -308,6 +308,26 @@ test('message.created accepts an optional serverId', () => {
   assert.equal(invalid.ok, false);
 });
 
+test('message.created accepts an optional parentChannelId (only threads have it)', () => {
+  const parentChannelId = randomUUID();
+  const inThread = parseMessagingEvent(
+    'message.created',
+    json(messageCreated({ serverId, parentChannelId })),
+  );
+  assert.equal(inThread.ok && inThread.event.parentChannelId, parentChannelId);
+
+  // Sin el campo (fuera de un hilo, o un messaging viejo), el evento es el de siempre.
+  const without = parseMessagingEvent('message.created', json(messageCreated({ serverId })));
+  assert.equal(without.ok, true);
+  assert.equal(without.ok && 'parentChannelId' in without.event, false);
+
+  const invalid = parseMessagingEvent(
+    'message.created',
+    json(messageCreated({ parentChannelId: 'general' })),
+  );
+  assert.equal(invalid.ok, false);
+});
+
 const invalidMessagingCases: Array<[string, Record<string, unknown>, RegExp]> = [
   ['missing channelId', { channelId: undefined }, /channelId: invalid_type/],
   ['messageId that is not a uuid', { messageId: '123' }, /messageId: invalid_format/],

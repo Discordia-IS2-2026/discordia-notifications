@@ -132,6 +132,10 @@ export const messageCreatedSchema = z.object({
   // Messaging lo publica cuando su chequeo de membresía lo devuelve; sigue siendo
   // opcional (un evento sin él se aplica igual, sin atribuir el canal a un servidor).
   serverId: id.nullish(),
+  // Solo si el canal es un hilo: el canal del que salió. Le aplica al hilo las
+  // preferencias de notificación de ese canal cuando el hilo no tiene las suyas.
+  // Un messaging o servers sin actualizar no lo manda: se resuelve como un canal.
+  parentChannelId: id.optional(),
 });
 
 // dm.created: mensaje directo nuevo. Sin content por contrato (y si llegara, el

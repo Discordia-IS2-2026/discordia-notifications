@@ -165,8 +165,9 @@ Evento plano, sin envoltura (`publishEvent` en
 ### `message.created`
 
 - **Campos usados:** `eventId`, `channelId`, `messageId` (timeuuid), `authorId`,
-  `createdAt`, `mentions` (opcional: `[]` si no hay) y `serverId` (messaging lo publica
-  cuando su chequeo de membresía lo devuelve; sigue siendo opcional).
+  `createdAt`, `mentions` (opcional: `[]` si no hay), `serverId` (messaging lo publica
+  cuando su chequeo de membresía lo devuelve; sigue siendo opcional) y
+  `parentChannelId` (opcional, solo si el canal es un hilo: el canal del que salió).
 - **Campos ignorados:** `bucket`, `edited`, `deleted`, `mentionedRoles`, `mentionsEveryone`
   y `clientMsgId`. **`content`** se descarta al parsear: no se persiste ni se loguea.<br>
   `mentions` son ids ya validados por messaging contra los miembros del servidor: es un
@@ -195,6 +196,11 @@ Evento plano, sin envoltura (`publishEvent` en
     mensaje viejo (que no avanza el canal) también se guardan.
   - La mención no guarda estado de lectura: está leída cuando el punto de lectura del
     canal (`GREATEST(last_read_at, read_all_at, joined_at)`) alcanza su `created_at`.
+  - Preferencias de notificación (ADR 0005): en un hilo, la del hilo si el usuario la
+    configuró; si no, la de `parentChannelId`; después la regla de siempre (servidor
+    silenciado absoluto). Se leen en la misma consulta (`scope_id IN (hilo, padre)`).
+    `parentChannelId` solo cambia eso: los no leídos, las menciones y el historial
+    siguen siendo del hilo. Sin el campo, el hilo se resuelve como cualquier canal.
 
 ### `dm.created`
 
