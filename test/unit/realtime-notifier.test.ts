@@ -454,3 +454,27 @@ test('report.resolved goes to each reviewer room with the closing status', () =>
     ],
   ]);
 });
+
+test('channel.read_state is emitted as read_state.updated, the same payload as after an ack', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'channel.read_state',
+      userId,
+      channelId,
+      lastReadAt: new Date('2026-12-01T09:00:00.000Z'),
+      mentionCount: 1,
+    },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${userId}`,
+      'read_state.updated',
+      { channelId, lastReadAt: '2026-12-01T09:00:00.000Z', mentionCount: 1 },
+    ],
+  ]);
+});

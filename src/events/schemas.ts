@@ -138,6 +138,17 @@ export const messageCreatedSchema = z.object({
   parentChannelId: id.optional(),
 });
 
+// message.deleted: mensaje de canal (o hilo) borrado. Solo ids: content viene vacío
+// por contrato y, si llegara, el objeto lo descarta, igual que deletedBy y byModerator
+// (las menciones se borran igual sea quien sea que lo borró).
+export const messageDeletedSchema = z.object({
+  eventId: id,
+  type: z.literal('message.deleted'),
+  channelId: id,
+  messageId: id,
+  serverId: id.nullish(),
+});
+
 // dm.created: mensaje directo nuevo. Sin content por contrato (y si llegara, el
 // objeto lo descarta). Nunca se publica con bloqueo ni para reintentos.
 // dm.updated, dm.deleted y dm.reaction.* no se consumen: traen el content.
@@ -248,6 +259,7 @@ export type ReportResolvedEvent = z.infer<typeof reportResolvedSchema>;
 export type MemberTimeoutUpdatedEvent = z.infer<typeof memberTimeoutUpdatedSchema>;
 export type MemberTimeoutExpiredEvent = z.infer<typeof memberTimeoutExpiredSchema>;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
+export type MessageDeletedEvent = z.infer<typeof messageDeletedSchema>;
 export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
 
 export type CallIncomingEvent = z.infer<typeof callIncomingSchema>;
@@ -255,8 +267,8 @@ export type CallIncomingEvent = z.infer<typeof callIncomingSchema>;
 /** Lo que llega por la cola de voice: llamadas privadas entrantes. */
 export type VoiceEvent = CallIncomingEvent;
 
-/** Lo que llega por la cola de messaging: mensajes de canal y DMs nuevos. */
-export type MessagingEvent = MessageCreatedEvent | DmCreatedEvent;
+/** Lo que llega por la cola de messaging: mensajes de canal (nuevos y borrados) y DMs nuevos. */
+export type MessagingEvent = MessageCreatedEvent | MessageDeletedEvent | DmCreatedEvent;
 
 export type ServersEvent =
   | MembershipAddedEvent

@@ -278,8 +278,8 @@ socket.on('dm_read_state.updated', (event) => console.log('dm read', event));
   [`docs/contracts/consumed-events.md`](docs/contracts/consumed-events.md)):
   - `discordia-notifications.servers` ← `discordia.servers`: `membership.added`,
     `membership.revoked`, `server.deleted` y `channel.deleted`.
-  - `discordia-notifications.messaging` ← `discordia.messaging`: `message.created` y
-    `dm.created`. No se enlazan `dm.updated`, `dm.deleted` ni `dm.reaction.*`: traen el
+  - `discordia-notifications.messaging` ← `discordia.messaging`: `message.created`,
+    `message.deleted` (borra las menciones del mensaje) y `dm.created`. No se enlazan `dm.updated`, `dm.deleted` ni `dm.reaction.*`: traen el
     contenido del mensaje.
   - `discordia-notifications.voice` ← `discordia.voice`: `call.incoming` (push de llamada
     privada entrante con la app cerrada). No se enlazan `call.accepted` ni `call.ended`.

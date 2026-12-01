@@ -166,7 +166,9 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
 - **Room:** `user:{userId}`. Le llega a **todos** los sockets del usuario, incluido el
   de la pestaña que hizo el ack. Sirve para sincronizar pestañas y dispositivos.
 - **Cuándo:** después de un `POST /read-states/:channelId/ack` o un
-  `POST /read-states/ack-all` que respondió 204.
+  `POST /read-states/ack-all` que respondió 204, y después de un `message.deleted` a cada
+  mencionado que tenía esa mención sin leer (con el mismo payload que tras un ack de
+  canal: su punto de lectura efectivo, sin cambios, y el `mentionCount` que le queda).
 - **Valor:** siempre el **efectivo guardado**. Como el señalador nunca retrocede, un
   ack con un mensaje más viejo emite el valor que ya estaba.
 

@@ -2,6 +2,7 @@ import type { PrismaClient } from '../generated/prisma/client.js';
 import type {
   DmCreatedEvent,
   MessageCreatedEvent,
+  MessageDeletedEvent,
   MessagingEvent,
   ServersEvent,
   UsersEvent,
@@ -13,6 +14,7 @@ import {
   applyMembershipAdded,
   applyMembershipRevoked,
   applyMessageCreated,
+  applyMessageDeleted,
   applyServerDeleted,
   applyServerReactivated,
   applyServerSuspended,
@@ -313,8 +315,30 @@ export const projectDmCreated: Projection<DmCreatedEvent> = async (tx, event) =>
 };
 
 /** La cola de messaging trae mensajes de canal y DMs: cada uno con su proyección. */
-export const projectMessagingEvent: Projection<MessagingEvent> = (tx, event) =>
-  event.type === 'dm.created' ? projectDmCreated(tx, event) : projectMessageCreated(tx, event);
+/**
+ * message.deleted (H-11): las menciones del mensaje salen del historial y de los
+ * contadores. A quien la tenía sin leer se le manda read_state.updated con el nuevo
+ * mentionCount del canal (el historial se vuelve a pedir al abrirlo). Solo ids.
+ */
+export const projectMessageDeleted: Projection<MessageDeletedEvent> = async (tx, event) => {
+  const { changed, unreadChanges } = await applyMessageDeleted(tx, event);
+  return {
+    changed,
+    effects: unreadChanges.map(({ userId, lastReadAt, mentionCount }) => ({
+      type: 'channel.read_state' as const,
+      userId,
+      channelId: event.channelId,
+      lastReadAt,
+      mentionCount,
+    })),
+  };
+};
+
+export const projectMessagingEvent: Projection<MessagingEvent> = (tx, event) => {
+  if (event.type === 'dm.created') return projectDmCreated(tx, event);
+  if (event.type === 'message.deleted') return projectMessageDeleted(tx, event);
+  return projectMessageCreated(tx, event);
+};
 
 /**
  * call.incoming: un push al destinatario. No hay nada que proyectar (la llamada vive en
