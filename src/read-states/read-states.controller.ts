@@ -9,6 +9,7 @@ import { parseAckReadState } from './ack-read-state.dto.js';
 import { encodeHistoryCursor, parseHistoryQuery } from './history-query.dto.js';
 import { groupUnreadByServer, toHistoryItem, toUnreadDirects } from './read-states.repository.js';
 import type { ReadStatesRepository } from './read-states.repository.js';
+import type { VisibleChannelsFilter } from './visible-channels-filter.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -34,7 +35,24 @@ export class ReadStatesController {
     /** read_state.updated a las otras pestañas y dispositivos del usuario. No tira. */
     private readonly realtime: RealtimeNotifier = noopNotifier,
     private readonly historyOptions: HistoryOptions = { days: 30 },
+    /**
+     * Canales que el usuario ve (H-06): sin él, no se filtra (tests y sin servers).
+     * Si devuelve null (servers no responde), tampoco: fail-open.
+     */
+    private readonly visibleChannels?: VisibleChannelsFilter,
   ) {}
+
+  /** Los ids de `channelIds` que el usuario no ve; vacío si no se filtra o no se sabe. */
+  private async hiddenChannels(
+    userId: string,
+    channelIds: readonly string[],
+  ): Promise<ReadonlySet<string>> {
+    if (!this.visibleChannels || channelIds.length === 0) return new Set();
+    const unique = [...new Set(channelIds.map((id) => id.toLowerCase()))];
+    const visible = await this.visibleChannels(userId, unique);
+    if (!visible) return new Set();
+    return new Set(unique.filter((id) => !visible.has(id)));
+  }
 
   /**
    * Centro de notificaciones: menciones y DMs recibidos en los últimos N días,
@@ -55,9 +73,18 @@ export class ReadStatesController {
     });
     const page = rows.slice(0, limit);
     const last = page.at(-1);
+    // Menciones de canales que ya no ve (o de antes de H-06): fuera. El cursor sigue
+    // siendo el de la página sin filtrar, así que la próxima no repite ni saltea nada.
+    const hidden = await this.hiddenChannels(
+      userId,
+      page.flatMap((row) => (row.type === 'mention' && row.channelId ? [row.channelId] : [])),
+    );
+    const shown = page.filter(
+      (row) => row.type !== 'mention' || !row.channelId || !hidden.has(row.channelId.toLowerCase()),
+    );
     res.setHeader('Cache-Control', 'private, no-store');
     sendJson(res, 200, {
-      items: page.map(toHistoryItem),
+      items: shown.map(toHistoryItem),
       nextCursor:
         rows.length > limit && last
           ? encodeHistoryCursor({ at: last.cursorAt, type: last.type, messageId: last.messageId })
@@ -72,10 +99,16 @@ export class ReadStatesController {
       this.repository.listUnread(userId),
       this.repository.listUnreadDirects(userId),
     ]);
+    // Canales (e hilos) que el usuario no ve: no cuentan como sin leer (H-06).
+    const hidden = await this.hiddenChannels(
+      userId,
+      rows.map((row) => row.channelId),
+    );
+    const visibleRows = rows.filter((row) => !hidden.has(row.channelId.toLowerCase()));
     res.setHeader('Cache-Control', 'private, no-store');
     // `servers` no cambia; `directs` se agrega al lado (compatibilidad).
     sendJson(res, 200, {
-      servers: groupUnreadByServer(rows),
+      servers: groupUnreadByServer(visibleRows),
       directs: toUnreadDirects(directs),
     });
   }

@@ -1,7 +1,7 @@
 import type { Logger } from 'pino';
 
 import type { PushEffect, PushNotifier } from '../push/notifier.js';
-import type { RealtimeEffect, RealtimeNotifier } from '../realtime/notifier.js';
+import type { ChannelActivity, RealtimeEffect, RealtimeNotifier } from '../realtime/notifier.js';
 import type { ChannelVisibility } from '../visibility/channel-visibility.js';
 
 /** Un usuario al que un message.created le puede generar una notificación destacada. */
@@ -29,14 +29,20 @@ export interface PendingNotifications {
  */
 export interface NotificationGate {
   publish(pending: PendingNotifications): void;
+  /**
+   * channel.activity de un mensaje, solo a los miembros que ven el canal (H-06).
+   * Si no se sabe quién lo ve, no se emite (fail-closed): lo recuperan con GET /read-states.
+   */
+  publishActivity(activity: ChannelActivity): void;
   /** Resuelve cuando terminaron las decisiones en curso (apagado ordenado y tests). */
   drain(): Promise<void>;
 }
 
 /**
  * Efectos de tiempo real y de push de un mensaje, dado quién puede ver el canal:
- * - a cada mencionado, mention.received SIEMPRE (alimenta el contador de menciones),
- *   con notify = preferencias y visibilidad, y push solo si notify;
+ * - a cada mencionado que ve el canal, mention.received (alimenta el contador de
+ *   menciones), con notify = preferencias, y push solo si notify. A quien no lo ve
+ *   (o si no se sabe: `visible` vacío), nada (H-06);
  * - a cada candidato por 'all' (sin mención) que puede ver el canal,
  *   channel.notification y push.
  */
@@ -48,8 +54,10 @@ export const notificationEffects = (
   const effects: RealtimeEffect[] = [];
   const push: PushEffect[] = [];
   for (const { userId, mention, allowed } of pending.candidates) {
-    const notify = allowed && visible.has(userId.toLowerCase());
+    const canSee = visible.has(userId.toLowerCase());
+    const notify = allowed && canSee;
     if (mention) {
+      if (!canSee) continue;
       effects.push({
         type: 'mention.received',
         userId,
@@ -82,6 +90,11 @@ export interface NotificationGateOptions {
   realtime: RealtimeNotifier;
   push: PushNotifier;
   logger: Logger;
+  /**
+   * Miembros activos de un servidor, para channel.activity. Sin esto, channel.activity
+   * va a todo el servidor como antes.
+   */
+  activeMembers?: (serverId: string) => Promise<string[]>;
   /** Como mucho un warn de notificaciones bloqueadas por canal en este intervalo. */
   blockedLogIntervalMs?: number;
   now?: () => number;
@@ -93,17 +106,19 @@ export const DEFAULT_BLOCKED_LOG_INTERVAL_MS = 60_000;
 const MAX_TRACKED_CHANNELS = 1000;
 
 /**
- * Gate real: pregunta a servers quién ve el canal (solo por los candidatos que sus
- * preferencias dejan notificar) y publica. Si no se sabe (sin SERVERS_SERVICE_URL,
- * servers caído o circuito abierto): nadie recibe destacada ni push, pero los
- * mention.received salen igual (notify: false), y se avisa con un warn limitado por
- * canal para que no pase en silencio sin inundar los logs.
+ * Gate real: pregunta a servers quién ve el canal (los mencionados y los candidatos
+ * que sus preferencias dejan notificar) y publica. Si no se sabe (sin
+ * SERVERS_SERVICE_URL, servers caído o circuito abierto): nadie recibe destacada,
+ * push ni mention.received (fail-closed; el contador se recupera con GET
+ * /read-states), y se avisa con un warn limitado por canal para que no pase en
+ * silencio sin inundar los logs. Ídem channel.activity (publishActivity).
  */
 export const createNotificationGate = ({
   visibility,
   realtime,
   push,
   logger,
+  activeMembers,
   blockedLogIntervalMs = DEFAULT_BLOCKED_LOG_INTERVAL_MS,
   now = Date.now,
 }: NotificationGateOptions): NotificationGate => {
@@ -111,7 +126,10 @@ export const createNotificationGate = ({
   /** Por canal: cuándo se logueó por última vez y cuántos bloqueos se callaron desde entonces. */
   const blockedLogs = new Map<string, { loggedAt: number; suppressed: number }>();
 
-  const reportBlocked = (pending: PendingNotifications, blockedUsers: number) => {
+  const reportBlocked = (
+    pending: Pick<PendingNotifications, 'serverId' | 'channelId' | 'messageId'>,
+    blockedUsers: number,
+  ) => {
     const current = now();
     const previous = blockedLogs.get(pending.channelId);
     if (previous && current - previous.loggedAt < blockedLogIntervalMs) {
@@ -137,7 +155,7 @@ export const createNotificationGate = ({
   };
 
   const decide = async (pending: PendingNotifications): Promise<void> => {
-    const toCheck = pending.candidates.filter((c) => c.allowed).map((c) => c.userId);
+    const toCheck = pending.candidates.filter((c) => c.allowed || c.mention).map((c) => c.userId);
     let visible: ReadonlySet<string> = new Set();
     if (toCheck.length > 0) {
       const result = await visibility.visibleUsers(pending.channelId, toCheck);
@@ -149,7 +167,43 @@ export const createNotificationGate = ({
     if (pushEffects.length > 0) push.publish(pushEffects);
   };
 
+  const decideActivity = async (activity: ChannelActivity): Promise<void> => {
+    if (!activeMembers) {
+      realtime.publish([{ type: 'channel.activity', ...activity }]);
+      return;
+    }
+    const members = await activeMembers(activity.serverId);
+    if (members.length === 0) return;
+    const visible = await visibility.visibleUsers(activity.channelId, members);
+    if (!visible) {
+      reportBlocked(
+        {
+          serverId: activity.serverId,
+          channelId: activity.channelId,
+          messageId: activity.lastMessageId,
+        },
+        members.length,
+      );
+      return;
+    }
+    if (visible.size === 0) return;
+    realtime.publish([{ type: 'channel.activity', ...activity, recipients: [...visible] }]);
+  };
+
+  const track = (decision: Promise<void>, context: object, message: string) => {
+    const tracked = decision
+      .catch((error: unknown) => logger.warn({ ...context, err: error }, message))
+      .finally(() => inFlight.delete(tracked));
+    inFlight.add(tracked);
+  };
+
   return {
+    publishActivity: (activity) =>
+      track(
+        decideActivity(activity),
+        { channelId: activity.channelId },
+        'channel activity decision failed',
+      ),
     publish: (pending) => {
       if (pending.candidates.length === 0) return;
       const decision = decide(pending)
@@ -177,6 +231,7 @@ export const immediateNotificationGate = (
   realtime: RealtimeNotifier,
   push: PushNotifier,
 ): NotificationGate => ({
+  publishActivity: (activity) => realtime.publish([{ type: 'channel.activity', ...activity }]),
   publish: (pending) => {
     const everyone = new Set(pending.candidates.map((c) => c.userId.toLowerCase()));
     const { effects, push: pushEffects } = notificationEffects(pending, everyone);

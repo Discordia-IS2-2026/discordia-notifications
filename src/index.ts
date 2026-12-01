@@ -27,10 +27,11 @@ import { createPushNotifier } from './push/notifier.js';
 import { createPushRepository } from './push/push.repository.js';
 import { createWebPushSender } from './push/web-push-sender.js';
 import { createReadStatesRepository } from './read-states/read-states.repository.js';
-import { createServerMembershipLookup } from './realtime/memberships.js';
+import { activeServerMembers, createServerMembershipLookup } from './realtime/memberships.js';
 import { createRealtimeNotifier } from './realtime/notifier.js';
 import { createRevocationCheck } from './realtime/revocation.js';
 import { ADAPTER_KEY, createSocketServer } from './realtime/socket-server.js';
+import { createVisibleChannelsFilter } from './read-states/visible-channels-filter.js';
 import { createChannelVisibility, unavailableVisibility } from './visibility/channel-visibility.js';
 
 const logger = loggerFor('bootstrap');
@@ -96,6 +97,8 @@ const main = async (): Promise<void> => {
     realtime,
     push,
     logger: loggerFor('notification-gate'),
+    // channel.activity solo a los miembros que ven el canal (H-06).
+    activeMembers: (serverId) => activeServerMembers(prisma, serverId),
   });
 
   // Consumidores registrados antes de start(): se aplican en cada (re)conexión.
@@ -120,6 +123,7 @@ const main = async (): Promise<void> => {
       realtime,
       push,
       gate,
+      visibility: config.servers.url ? visibility : undefined,
     }),
   );
   await rabbitmq.addSetup(
@@ -165,6 +169,10 @@ const main = async (): Promise<void> => {
     history: { days: config.history.days },
     push: { repository: pushRepository, vapidPublicKey: vapid?.publicKey ?? null },
     notificationSettings: createNotificationSettingsRepository(prisma),
+    // Sin SERVERS_SERVICE_URL no se filtra (como antes); con servers caído, tampoco.
+    visibleChannels: config.servers.url
+      ? createVisibleChannelsFilter({ visibility, logger: loggerFor('read-states-visibility') })
+      : undefined,
   });
   io.attach(server);
 

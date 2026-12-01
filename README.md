@@ -107,6 +107,13 @@ Contrato completo en `GET /openapi.json` y Swagger UI en `http://localhost:4040/
 | `POST /read-states/ack-all`                     | Marca todo como leído hasta `now()`, canales y DMs. 204                                                                                                                                                               |
 | `GET /read-states/history`                      | Centro de notificaciones: menciones y DMs recibidos en los últimos `NOTIFICATION_HISTORY_DAYS` días, del más nuevo al más viejo, con `read`. Query `limit` (1-50, default 20) y `cursor`. `{ "items", "nextCursor" }` |
 
+Canales que el usuario no puede ver (H-06): `GET /read-states` y el historial no los
+incluyen, y tampoco sus hilos. notifications le pregunta a servers en una sola llamada
+(`POST /internal/users/{userId}/visible-channels`), con la misma caché de 45 s por canal y
+usuario que usa para los avisos. Si servers no responde, devuelve todo como antes
+(fail-open) y deja un warn como mucho una vez por minuto. `channel.activity` y
+`mention.received` solo le llegan a quien ve el canal (fail-closed).
+
 `GET /read-states/history` lista menciones (`{ id: "mention:<messageId>", type, createdAt,
 read, serverId, channelId, messageId, authorId }`) y DMs recibidos (`{ id: "dm:<messageId>",
 type, createdAt, read, conversationId, messageId, senderId }`), sin contenido. Sale de las

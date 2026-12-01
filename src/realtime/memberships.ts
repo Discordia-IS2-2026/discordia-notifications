@@ -20,3 +20,19 @@ export const createServerMembershipLookup =
     `;
     return rows.map((row) => row.serverId);
   };
+
+/**
+ * Miembros activos (left_at NULL) de un servidor: a quién se le puede mandar un
+ * channel.activity, antes de preguntarle a servers quién ve el canal (H-06).
+ */
+export const activeServerMembers = async (
+  db: Pick<PrismaClient, '$queryRaw'>,
+  serverId: string,
+): Promise<string[]> => {
+  const rows = await db.$queryRaw<Array<{ userId: string }>>`
+    SELECT user_id::text AS "userId"
+    FROM server_memberships
+    WHERE server_id = ${serverId}::uuid AND left_at IS NULL
+  `;
+  return rows.map((row) => row.userId);
+};

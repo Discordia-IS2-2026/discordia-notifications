@@ -1041,3 +1041,64 @@ test('message.deleted of a message without mentions only leaves the tombstone', 
   });
   assert.deepEqual(result, { changed: 1, effects: [] });
 });
+
+test('channel.activity goes through the gate (only to who can see the channel), the rest straight', async () => {
+  const fake = fakeTx([1, 1]);
+  const published: RealtimeEffect[] = [];
+  const activities: unknown[] = [];
+  const realtime = {
+    ...noopNotifier,
+    publish: (e: readonly RealtimeEffect[]) => published.push(...e),
+  };
+  const serverId = randomUUID();
+  const channelId = randomUUID();
+  const lastMessageAt = new Date('2026-12-01T10:00:00.000Z');
+  const process = createEventProcessor(
+    fakeDb(fake),
+    async () => ({
+      changed: 1,
+      effects: [
+        {
+          type: 'channel.activity',
+          serverId,
+          channelId,
+          lastMessageId: 'm',
+          lastMessageAt,
+          authorId: 'a',
+        },
+        { type: 'membership.joined', userId: 'u', serverId },
+      ],
+    }),
+    realtime,
+    undefined,
+    {
+      publish: () => undefined,
+      publishActivity: (activity) => activities.push(activity),
+      drain: async () => undefined,
+    },
+  );
+
+  assert.equal(await process({ eventId: randomUUID() }), 'applied');
+  assert.deepEqual(activities, [
+    { serverId, channelId, lastMessageId: 'm', lastMessageAt, authorId: 'a' },
+  ]);
+  assert.deepEqual(published, [{ type: 'membership.joined', userId: 'u', serverId }]);
+});
+
+test('prepare runs before the transaction and the projection gets its result', async () => {
+  const fake = fakeTx([1]);
+  const seen: unknown[] = [];
+  const process = createEventProcessor(
+    fakeDb(fake),
+    async (_tx, event: { eventId: string; mentions: string[] }) => {
+      seen.push(event.mentions);
+      return { changed: 1, effects: [] };
+    },
+    undefined,
+    undefined,
+    undefined,
+    async (event) => ({ ...event, mentions: ['visible'] }),
+  );
+  await process({ eventId: randomUUID(), mentions: ['visible', 'hidden'] });
+  assert.deepEqual(seen, [['visible']]);
+});

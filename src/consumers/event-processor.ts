@@ -83,8 +83,15 @@ export const createEventProcessor =
     realtime: RealtimeNotifier = noopNotifier,
     pushNotifier: PushNotifier = noopPushNotifier,
     gate: NotificationGate = immediateNotificationGate(realtime, pushNotifier),
+    /**
+     * Trabajo previo a la transacción, que no puede hacerse adentro (una llamada a
+     * servers no retiene el lock del servidor): hoy, filtrar las menciones por
+     * visibilidad (filterVisibleMentions).
+     */
+    prepare: (event: E) => Promise<E> = async (event) => event,
   ): EventProcessor<E> =>
-  async (event) => {
+  async (received) => {
+    const event = await prepare(received);
     const { outcome, effects, push, notifications } = await db.$transaction(async (tx) => {
       const claimed = await tx.$executeRaw`
         INSERT INTO processed_events (event_id) VALUES (${event.eventId}::uuid)
@@ -101,7 +108,15 @@ export const createEventProcessor =
           }
         : { outcome: 'ignored' as const, effects: [], push: [] };
     });
-    if (effects.length > 0) realtime.publish(effects);
+    // channel.activity pasa por el gate: solo a los que ven el canal (H-06).
+    const direct: RealtimeEffect[] = [];
+    for (const effect of effects) {
+      if (effect.type === 'channel.activity') {
+        const { serverId, channelId, lastMessageId, lastMessageAt, authorId } = effect;
+        gate.publishActivity({ serverId, channelId, lastMessageId, lastMessageAt, authorId });
+      } else direct.push(effect);
+    }
+    if (direct.length > 0) realtime.publish(direct);
     if (push.length > 0) pushNotifier.publish(push);
     if (notifications) gate.publish(notifications);
     return outcome;

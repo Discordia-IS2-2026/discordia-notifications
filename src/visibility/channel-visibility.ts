@@ -14,6 +14,12 @@ export interface ChannelVisibility {
    * (servers caído, timeout, circuito abierto): el caller no notifica (fail-closed).
    */
   visibleUsers(channelId: string, userIds: readonly string[]): Promise<Set<string> | null>;
+  /**
+   * Los canales de `channelIds` que userId puede ver (un hilo, si ve su canal padre),
+   * con la misma caché por canal y usuario. null si no se pudo saber; cada caller
+   * decide: los no leídos e historial devuelven todo (fail-open), los avisos nada.
+   */
+  visibleChannels(userId: string, channelIds: readonly string[]): Promise<Set<string> | null>;
 }
 
 export interface ChannelVisibilityOptions {
@@ -46,6 +52,7 @@ const DEFAULT_FAILURE_THRESHOLD = 5;
 const DEFAULT_COOLDOWN_MS = 30_000;
 
 const responseSchema = z.object({ visibleUserIds: z.array(z.string()) });
+const channelsResponseSchema = z.object({ visibleChannelIds: z.array(z.string()) });
 
 /** Canal que servers no conoce (borrado): nadie lo ve. No es un fallo. */
 class ChannelNotFound extends Error {}
@@ -96,18 +103,25 @@ export const createChannelVisibility = ({
   let consecutiveFailures = 0;
   let openUntil = 0;
 
+  const base = baseUrl.replace(/\/$/, '');
   const url = (channelId: string) =>
-    `${baseUrl.replace(/\/$/, '')}/internal/channels/${encodeURIComponent(channelId)}/visibility`;
+    `${base}/internal/channels/${encodeURIComponent(channelId)}/visibility`;
+  const userUrl = (userId: string) =>
+    `${base}/internal/users/${encodeURIComponent(userId)}/visible-channels`;
 
-  const request = async (channelId: string, userIds: readonly string[]): Promise<string[]> => {
-    const response = await fetchImpl(url(channelId), {
+  const post = async <T>(
+    target: string,
+    body: unknown,
+    parse: (data: unknown) => T | undefined,
+  ): Promise<T> => {
+    const response = await fetchImpl(target, {
       method: 'POST',
       headers: {
         accept: 'application/json',
         'content-type': 'application/json',
         ...(internalToken ? { 'x-internal-token': internalToken } : {}),
       },
-      body: JSON.stringify({ userIds }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status === 404) throw new ChannelNotFound();
@@ -116,18 +130,32 @@ export const createChannelVisibility = ({
         statusCode: response.status,
       });
     }
-    const parsed = responseSchema.safeParse(await response.json());
-    if (!parsed.success) {
+    const parsed = parse(await response.json());
+    if (parsed === undefined) {
       throw Object.assign(new Error('unexpected visibility response'), { statusCode: 502 });
     }
-    return parsed.data.visibleUserIds;
+    return parsed;
   };
 
+  const request = (channelId: string, userIds: readonly string[]): Promise<string[]> =>
+    post(
+      url(channelId),
+      { userIds },
+      (data) => responseSchema.safeParse(data).data?.visibleUserIds,
+    );
+
+  const requestChannels = (userId: string, channelIds: readonly string[]): Promise<string[]> =>
+    post(
+      userUrl(userId),
+      { channelIds },
+      (data) => channelsResponseSchema.safeParse(data).data?.visibleChannelIds,
+    );
+
   /** Un request con reintentos solo para errores transitorios; tira si no se pudo. */
-  const withRetries = async (channelId: string, userIds: readonly string[]) => {
+  const withRetries = async (send: () => Promise<string[]>) => {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        return await request(channelId, userIds);
+        return await send();
       } catch (error) {
         const retryDelay = retryDelaysMs[attempt];
         if (
@@ -154,7 +182,9 @@ export const createChannelVisibility = ({
   };
 
   return {
-    visibleUsers: async (channelId, userIds) => {
+    visibleUsers: async (rawChannelId, userIds) => {
+      // En minúscula: la caché la comparte visibleChannels.
+      const channelId = rawChannelId.toLowerCase();
       const ids = [...new Set(userIds.map((id) => id.toLowerCase()))];
       if (ids.length === 0) return new Set();
 
@@ -180,7 +210,7 @@ export const createChannelVisibility = ({
       try {
         for (const batch of chunk(missing, MAX_VISIBILITY_USER_IDS)) {
           const allowed = new Set(
-            (await withRetries(channelId, batch)).map((id) => id.toLowerCase()),
+            (await withRetries(() => request(channelId, batch))).map((id) => id.toLowerCase()),
           );
           remember(channelId, batch, allowed);
           for (const id of batch) if (allowed.has(id)) visible.add(id);
@@ -210,13 +240,70 @@ export const createChannelVisibility = ({
         return null;
       }
     },
+
+    visibleChannels: async (userId, channelIds) => {
+      const user = userId.toLowerCase();
+      const ids = [...new Set(channelIds.map((id) => id.toLowerCase()))];
+      if (ids.length === 0) return new Set();
+
+      const current = now();
+      const visible = new Set<string>();
+      const missing: string[] = [];
+      for (const id of ids) {
+        const entry = cache.get(id)?.get(user);
+        if (entry && entry.expiresAt > current) {
+          if (entry.visible) visible.add(id);
+        } else {
+          missing.push(id);
+        }
+      }
+      if (missing.length === 0) return visible;
+
+      if (current < openUntil) {
+        logger.debug({ userId: user }, 'channel visibility skipped: circuit open');
+        return null;
+      }
+
+      try {
+        for (const batch of chunk(missing, MAX_VISIBILITY_USER_IDS)) {
+          const allowed = new Set(
+            (await withRetries(() => requestChannels(user, batch))).map((id) => id.toLowerCase()),
+          );
+          for (const channelId of batch) {
+            remember(channelId, [user], allowed.has(channelId) ? new Set([user]) : new Set());
+            if (allowed.has(channelId)) visible.add(channelId);
+          }
+        }
+        consecutiveFailures = 0;
+        return visible;
+      } catch (error) {
+        consecutiveFailures += 1;
+        const opened = consecutiveFailures >= failureThreshold;
+        if (opened) openUntil = now() + cooldownMs;
+        logger.warn(
+          {
+            userId: user,
+            statusCode: statusOf(error),
+            errorCode: errorCode(error),
+            consecutiveFailures,
+            circuitOpen: opened,
+          },
+          'user channel visibility unavailable',
+        );
+        return null;
+      }
+    },
   };
 };
 
 /** Sin SERVERS_SERVICE_URL: nunca se sabe quién ve el canal, así que no se notifica. */
-export const unavailableVisibility: ChannelVisibility = { visibleUsers: async () => null };
+export const unavailableVisibility: ChannelVisibility = {
+  visibleUsers: async () => null,
+  visibleChannels: async () => null,
+};
 
 /** Para tests (y usos sin servers): todos ven todos los canales. */
 export const everyoneCanSee: ChannelVisibility = {
   visibleUsers: async (_channelId, userIds) => new Set(userIds.map((id) => id.toLowerCase())),
+  visibleChannels: async (_userId, channelIds) => new Set(channelIds.map((id) => id.toLowerCase())),
 };

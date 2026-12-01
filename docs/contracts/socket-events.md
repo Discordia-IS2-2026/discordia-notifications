@@ -60,7 +60,11 @@ veces tiene que dar el mismo resultado.
 
 ### `channel.activity`
 
-- **Room:** `server:{serverId}`.
+- **Room:** `user:{userId}` de cada miembro activo del servidor que **puede ver el canal**
+  (H-06): notifications le pregunta a servers (`POST /internal/channels/{id}/visibility`,
+  con caché de 45 s) después del commit. Un hilo se ve si se ve su canal padre. Si servers
+  no responde, no se emite (fail-closed): lo recuperan con `GET /read-states`. Sin
+  visibilidad configurada (tests), sigue yendo a `server:{serverId}`. El payload no cambia.
 - **Cuándo:** después del commit de un `message.created` que **avanzó** el último
   mensaje del canal.
 - **Cuándo no se emite:**
@@ -99,10 +103,12 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
   nunca contenido.
 - **`notify`** ([ADR 0005](../adr/ADR-0005-notification-settings.md)): si se muestra como
   notificación destacada (toast, banner). Es `false` si el canal o el servidor están
-  silenciados, si el nivel efectivo es `none`, si el usuario no puede ver el canal
-  (`VIEW_CHANNEL`) o si no se pudo saber (servers caído, fail-closed). El evento se emite
-  **igual**: alimenta el contador de menciones. El cliente no muestra el aviso con
-  `notify: false`. Un cliente viejo que no conoce el campo lo trata como `true`.
+  silenciados o si el nivel efectivo es `none`. El evento se emite **igual**: alimenta el
+  contador de menciones. El cliente no muestra el aviso con `notify: false`. Un cliente
+  viejo que no conoce el campo lo trata como `true`.
+- **A quien no puede ver el canal (`VIEW_CHANNEL`) no se le emite** (H-06), ni tampoco si
+  no se pudo saber (servers caído, fail-closed; el contador se recupera con
+  `GET /read-states`). A quien no ve el canal tampoco se le guarda la mención.
 
 ```json
 {
