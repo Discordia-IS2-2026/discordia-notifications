@@ -500,3 +500,43 @@ test('report events without valid reviewer ids go to the DLQ path', () => {
     false,
   );
 });
+
+test('parses message.deleted keeping only ids (content, deletedBy and byModerator are dropped)', () => {
+  const body = {
+    eventId: randomUUID(),
+    type: 'message.deleted',
+    channelId,
+    bucket: 202612,
+    messageId,
+    authorId: userId,
+    deletedBy: randomUUID(),
+    byModerator: true,
+    content: '',
+    edited: false,
+    deleted: true,
+    createdAt: '2026-12-01T10:00:00.000Z',
+    serverId,
+  };
+
+  const result = parseMessagingEvent('message.deleted', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event, {
+    eventId: body.eventId,
+    type: 'message.deleted',
+    channelId,
+    messageId,
+    serverId,
+  });
+
+  const withoutServer = parseMessagingEvent(
+    'message.deleted',
+    json({ ...body, serverId: undefined }),
+  );
+  assert.equal(withoutServer.ok, true);
+  assert.equal(
+    parseMessagingEvent('message.deleted', json({ ...body, messageId: 'nope' })).ok,
+    false,
+  );
+});

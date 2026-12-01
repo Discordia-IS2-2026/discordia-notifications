@@ -12,7 +12,7 @@ No publica eventos en RabbitMQ. Los efectos de tiempo real
 | Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                                                                                                                                       |
 | ----------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated`, `server.updated`, `report.created`, `report.resolved`, `member.timeout.updated`, `member.timeout.expired` |
-| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `dm.created`                                                                                                                                                                                                    |
+| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `message.deleted`, `dm.created`                                                                                                                                                                                 |
 | `discordia-notifications.voice`     | `discordia.voice` (`RABBITMQ_VOICE_EXCHANGE`)         | `call.incoming`                                                                                                                                                                                                                    |
 | `discordia-notifications.users`     | `discordia.users` (`RABBITMQ_USERS_EXCHANGE`)         | `friend.request.created`, `friend.request.accepted`, `friend.removed`                                                                                                                                                              |
 
@@ -201,6 +201,27 @@ Evento plano, sin envoltura (`publishEvent` en
     silenciado absoluto). Se leen en la misma consulta (`scope_id IN (hilo, padre)`).
     `parentChannelId` solo cambia eso: los no leídos, las menciones y el historial
     siguen siendo del hilo. Sin el campo, el hilo se resuelve como cualquier canal.
+
+### `message.deleted`
+
+- **Campos usados:** `eventId`, `channelId`, `messageId` y `serverId` (opcional). El resto
+  (`authorId`, `deletedBy`, `byModerator`, `edited`, `createdAt`, `bucket`) se descarta;
+  `content` viene vacío por contrato y, si llegara, se descarta igual.
+- **Efecto (H-11):**
+  - Borra las filas de `mentions` de ese mensaje en ese canal, de todos los mencionados
+    (`@everyone` y roles también, porque se guardan expandidos por usuario; un hilo es un
+    canal más). Salen del historial (`GET /read-states/history`) y del `mentionCount`.
+  - Deja una lápida en `deleted_messages`: un `message.created` del mismo mensaje que se
+    aplique después (reintento o desorden) actualiza la actividad del canal como siempre,
+    pero no vuelve a guardar sus menciones ni avisa. Toma el mismo advisory lock por
+    servidor que `message.created`. Las lápidas se purgan con el canal.
+  - A cada mencionado que tenía esa mención **sin leer** (posterior a su punto de lectura)
+    le emite `read_state.updated` con su punto de lectura efectivo y el nuevo `mentionCount`
+    del canal (ver `docs/contracts/socket-events.md`).
+  - **No** cambia `channels.last_message_*`: notifications no conoce el mensaje anterior
+    del canal. Si el borrado era el último, el canal sigue sin leer hasta el próximo ack.
+- **DMs:** `dm.deleted` no se consume. Los DMs no tienen menciones en notifications
+  (`direct_inbox`, no `mentions`) y ese evento trae `content`.
 
 ### `dm.created`
 

@@ -7,6 +7,7 @@ import type {
   MembershipAddedEvent,
   MembershipRevokedEvent,
   MessageCreatedEvent,
+  MessageDeletedEvent,
   ServerDeletedEvent,
   ServerReactivatedEvent,
   ServerSuspendedEvent,
@@ -140,7 +141,11 @@ const purgeChannelReadData = async (tx: Tx, channelIds: Prisma.Sql): Promise<num
   const mentions = await tx.$executeRaw`
     DELETE FROM mentions WHERE channel_id IN (${channelIds})
   `;
-  return readStates + pointers + mentions;
+  // Ídem las lápidas de sus mensajes borrados: el canal ya es una lápida entera.
+  const deletedMessages = await tx.$executeRaw`
+    DELETE FROM deleted_messages WHERE channel_id IN (${channelIds})
+  `;
+  return readStates + pointers + mentions + deletedMessages;
 };
 
 /**
@@ -304,11 +309,17 @@ export const applyMessageCreated = async (
 
   // Un message.created que llega después del borrado del canal (ni la outbox ni
   // RabbitMQ garantizan orden) no recrea punteros ni señaladores de un contenido
-  // que ya se borró: se registra como procesado sin cambios.
-  const [gone] = await tx.$queryRaw<{ gone: boolean }[]>`
-    SELECT EXISTS (
-      SELECT 1 FROM channels WHERE channel_id = ${channelId}::uuid AND deleted_at IS NOT NULL
-    ) AS gone
+  // que ya se borró: se registra como procesado sin cambios. Ídem, si el mensaje ya
+  // se borró (message.deleted aplicado antes: reintento o desorden), la actividad del
+  // canal cuenta como siempre pero sus menciones no vuelven (`messageDeleted`).
+  const [gone] = await tx.$queryRaw<{ gone: boolean; messageDeleted?: boolean }[]>`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM channels WHERE channel_id = ${channelId}::uuid AND deleted_at IS NOT NULL
+      ) AS gone,
+      EXISTS (
+        SELECT 1 FROM deleted_messages WHERE message_id = ${messageId}::uuid
+      ) AS "messageDeleted"
   `;
   if (gone?.gone) return { changed: 0, advanced: null, mentioned: null };
 
@@ -370,7 +381,9 @@ export const applyMessageCreated = async (
     WHERE r.last_read_at < EXCLUDED.last_read_at
   `;
 
-  const mentioned = await applyMentionsIfLive(tx, event, channel ?? null);
+  const mentioned = gone?.messageDeleted
+    ? null
+    : await applyMentionsIfLive(tx, event, channel ?? null);
 
   return {
     changed: channelRows.length + readStateChanges + (mentioned?.userIds.length ?? 0),
@@ -403,6 +416,112 @@ const applyMentionsIfLive = async (
 
   const userIds = await applyMentions(tx, event, channel.serverId);
   return userIds.length > 0 ? { serverId: channel.serverId, userIds } : null;
+};
+
+/** Un mencionado al que el borrado le cambió las menciones sin leer de ese canal. */
+export interface MentionCountChange {
+  userId: string;
+  /** Punto de lectura efectivo del canal (el mismo que devuelve el ack). */
+  lastReadAt: Date;
+  /** Menciones del canal que le siguen sin leer, ya sin la del mensaje borrado. */
+  mentionCount: number;
+}
+
+export interface MessageDeletedResult {
+  /** Filas cambiadas (lápida + menciones borradas): 0 = repetido o ya borrado. */
+  changed: number;
+  /** Solo los que tenían esa mención sin leer: su contador bajó. */
+  unreadChanges: MentionCountChange[];
+}
+
+/**
+ * message.deleted (H-11): las menciones del mensaje salen del historial y de los
+ * contadores de todos los mencionados (también @everyone, que se guarda expandido
+ * por usuario, y en hilos, que son canales). Deja una lápida para que un
+ * message.created que llegue después no las vuelva a guardar.
+ *
+ * El resto queda como estaba: `channels.last_message_*` no se recalcula (notifications
+ * no conoce el mensaje anterior del canal), así que si era el último el canal sigue
+ * "sin leer" hasta el próximo ack, como con cualquier mensaje.
+ *
+ * Para los que tenían la mención sin leer devuelve su punto de lectura y el nuevo
+ * mentionCount del canal (para read_state.updated). Dos sentencias a propósito: en
+ * un mismo statement, el conteo vería las filas de antes del DELETE.
+ */
+export const applyMessageDeleted = async (
+  tx: Tx,
+  { channelId, messageId, serverId }: MessageDeletedEvent,
+): Promise<MessageDeletedResult> => {
+  const lockId =
+    serverId ??
+    (
+      await tx.$queryRaw<{ serverId: string | null }[]>`
+        SELECT server_id::text AS "serverId" FROM channels WHERE channel_id = ${channelId}::uuid
+      `
+    )[0]?.serverId;
+  // El mismo lock que message.created: un created y un deleted del mismo mensaje
+  // procesados a la vez no se cruzan (la lápida o las menciones, nunca ambas).
+  if (lockId) await lockServer(tx, lockId);
+
+  const tombstone = await tx.$executeRaw`
+    INSERT INTO deleted_messages (message_id, channel_id)
+    VALUES (${messageId}::uuid, ${channelId}::uuid)
+    ON CONFLICT (message_id) DO NOTHING
+  `;
+  const removed = await tx.$queryRaw<{ userId: string; createdAt: Date }[]>`
+    DELETE FROM mentions
+    WHERE message_id = ${messageId}::uuid AND channel_id = ${channelId}::uuid
+    RETURNING user_id::text AS "userId", created_at AS "createdAt"
+  `;
+  if (removed.length === 0) return { changed: tombstone, unreadChanges: [] };
+  // Todas las filas son del mismo mensaje: el mismo created_at.
+  const mentionedAt = removed[0]!.createdAt;
+
+  // Punto de lectura efectivo como channelReadPoints (último ack, ack-all o ingreso),
+  // solo de membresías abiertas en un canal vivo; la mención contaba si era posterior.
+  const userIds = removed.map((row) => row.userId).join(',');
+  const changes = await tx.$queryRaw<
+    Array<{ userId: string; readPoint: Date; mentionCount: number }>
+  >`
+    WITH points AS (
+      SELECT
+        m.user_id,
+        GREATEST(
+          COALESCE(r.last_read_at, '-infinity'::timestamptz),
+          COALESCE(s.read_all_at, '-infinity'::timestamptz),
+          COALESCE(m.joined_at, '-infinity'::timestamptz)
+        ) AS read_point
+      FROM channels c
+      JOIN server_memberships m ON m.server_id = c.server_id AND m.left_at IS NULL
+      LEFT JOIN read_states r ON r.user_id = m.user_id AND r.channel_id = c.channel_id
+      LEFT JOIN user_settings s ON s.user_id = m.user_id
+      WHERE c.channel_id = ${channelId}::uuid
+        AND c.deleted_at IS NULL
+        AND m.user_id IN (
+          SELECT unnest(string_to_array(${userIds}, ','))::uuid
+        )
+    )
+    SELECT
+      p.user_id::text AS "userId",
+      -- Un punto -infinity (nunca leyó, sin ingreso conocido) no se puede mandar: epoch
+      -- es igual de "nada leído" para el cliente.
+      GREATEST(p.read_point, 'epoch'::timestamptz) AS "readPoint",
+      (
+        SELECT count(*)::int FROM mentions mn
+        WHERE mn.user_id = p.user_id AND mn.channel_id = ${channelId}::uuid
+          AND mn.created_at > p.read_point
+      ) AS "mentionCount"
+    FROM points p
+    WHERE ${mentionedAt}::timestamptz > p.read_point
+  `;
+  return {
+    changed: tombstone + removed.length,
+    unreadChanges: changes.map((row) => ({
+      userId: row.userId,
+      lastReadAt: row.readPoint,
+      mentionCount: row.mentionCount,
+    })),
+  };
 };
 
 export interface DmCreatedResult {

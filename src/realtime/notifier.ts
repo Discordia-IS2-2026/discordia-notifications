@@ -83,6 +83,18 @@ export type RealtimeEffect =
        */
       notify: boolean;
     }
+  /**
+   * Cambió lo que userId tiene sin leer en un canal sin que él lo leyera (por ahora,
+   * se borró un mensaje que lo mencionaba): se emite como read_state.updated, con el
+   * mismo payload que después de un ack, para que el cliente fije el mentionCount.
+   */
+  | {
+      type: 'channel.read_state';
+      userId: string;
+      channelId: string;
+      lastReadAt: Date;
+      mentionCount: number;
+    }
   /** Mensaje nuevo en un canal con nivel 'all' para userId (sin mención). Solo ids. */
   | {
       type: 'channel.notification';
@@ -177,6 +189,21 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
       logger.warn({ err: error, event, ...ids }, 'realtime event failed');
     }
   };
+
+  // Después de un ack del canal y cuando un mensaje borrado le saca una mención.
+  const emitChannelRead = (
+    userId: string,
+    channelId: string,
+    lastReadAt: Date,
+    mentionCount: number,
+  ) =>
+    attempt(READ_STATE_UPDATED, { userId, channelId }, () => {
+      io.to(userRoom(userId)).emit(READ_STATE_UPDATED, {
+        channelId,
+        lastReadAt: lastReadAt.toISOString(),
+        mentionCount,
+      });
+    });
 
   const emitDirectRead = (
     userId: string,
@@ -374,19 +401,15 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
       case 'dm.read':
         emitDirectRead(effect.userId, effect.conversationId, effect.lastReadAt, effect.unreadCount);
         return;
+      case 'channel.read_state':
+        emitChannelRead(effect.userId, effect.channelId, effect.lastReadAt, effect.mentionCount);
+        return;
     }
   };
 
   return {
     publish: (effects) => effects.forEach(apply),
-    channelRead: (userId, channelId, lastReadAt, mentionCount) =>
-      attempt(READ_STATE_UPDATED, { userId, channelId }, () => {
-        io.to(userRoom(userId)).emit(READ_STATE_UPDATED, {
-          channelId,
-          lastReadAt: lastReadAt.toISOString(),
-          mentionCount,
-        });
-      }),
+    channelRead: emitChannelRead,
     allRead: (userId, readAllAt) =>
       attempt(READ_STATE_UPDATED, { userId }, () => {
         io.to(userRoom(userId)).emit(READ_STATE_UPDATED, { readAllAt: readAllAt.toISOString() });

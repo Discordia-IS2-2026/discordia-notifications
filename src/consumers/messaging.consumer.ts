@@ -14,7 +14,8 @@ import type { TransactionalDb } from './event-processor.js';
 export const MESSAGING_QUEUE = 'discordia-notifications.messaging';
 
 // Solo dm.created de los DMs: dm.updated, dm.deleted y dm.reaction.* traen content.
-export const MESSAGING_ROUTING_KEYS = ['message.created', 'dm.created'] as const;
+// message.deleted: sus menciones salen del historial y de los contadores (H-11).
+export const MESSAGING_ROUTING_KEYS = ['message.created', 'message.deleted', 'dm.created'] as const;
 
 export interface MessagingConsumerOptions {
   db: TransactionalDb;
@@ -37,7 +38,8 @@ export interface MessagingConsumerOptions {
 
 /**
  * Desde discordia-messaging: última actividad por canal y señalador del autor
- * (message.created), y DMs nuevos (dm.created).
+ * (message.created), menciones de mensajes borrados (message.deleted) y DMs nuevos
+ * (dm.created).
  */
 export const messagingConsumer = ({
   db,

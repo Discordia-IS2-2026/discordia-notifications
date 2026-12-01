@@ -11,6 +11,7 @@ import {
   membershipAddedSchema,
   membershipRevokedSchema,
   messageCreatedSchema,
+  messageDeletedSchema,
   reportCreatedSchema,
   reportResolvedSchema,
   memberTimeoutUpdatedSchema,
@@ -91,6 +92,7 @@ export const parseServersEvent: EventParser<ServersEvent> = createParser<Servers
 
 export const parseMessagingEvent: EventParser<MessagingEvent> = createParser<MessagingEvent>({
   'message.created': messageCreatedSchema,
+  'message.deleted': messageDeletedSchema,
   'dm.created': dmCreatedSchema,
 });
 

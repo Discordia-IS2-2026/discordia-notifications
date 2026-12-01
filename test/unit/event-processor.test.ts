@@ -11,6 +11,7 @@ import { notificationEffects } from '../../src/notification-settings/notificatio
 import type {
   DmCreatedEvent,
   MessageCreatedEvent,
+  MessageDeletedEvent,
   ServersEvent,
 } from '../../src/events/schemas.js';
 import type { ChannelRow, Tx } from '../../src/projections/projections.js';
@@ -989,4 +990,54 @@ test('a failing push never changes the outcome nor delays it', async () => {
     entries.map(([level, , message]) => [level, message]),
     [['warn', 'push delivery failed']],
   );
+});
+
+test('message.deleted removes the mentions and tells each user with it unread its new count', async () => {
+  const [channelId, serverId, ana, bruno] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ];
+  const createdAt = new Date('2026-12-01T10:00:00.000Z');
+  const readPoint = new Date('2026-12-01T09:00:00.000Z');
+  const event: MessageDeletedEvent = {
+    eventId: randomUUID(),
+    type: 'message.deleted',
+    channelId,
+    messageId: '6c3a1b40-9e7a-11f0-8de9-0242ac120002',
+    serverId,
+  };
+  // Lápida, después: menciones borradas (ana y bruno) y, de ellas, las que estaban sin leer.
+  const fake = fakeTx(
+    [1],
+    [
+      [
+        { userId: ana, createdAt },
+        { userId: bruno, createdAt },
+      ],
+      [{ userId: ana, readPoint, mentionCount: 2 }],
+    ],
+  );
+
+  const result = await projectMessagingEvent(fake.tx, event);
+
+  assert.equal(result.changed, 3);
+  assert.deepEqual(result.effects, [
+    { type: 'channel.read_state', userId: ana, channelId, lastReadAt: readPoint, mentionCount: 2 },
+  ]);
+  assert.ok(fake.statements.some((sql) => /^INSERT INTO deleted_messages/.test(sql)));
+  assert.ok(fake.statements.some((sql) => /^DELETE FROM mentions WHERE message_id/.test(sql)));
+});
+
+test('message.deleted of a message without mentions only leaves the tombstone', async () => {
+  const fake = fakeTx([1], [[]]);
+  const result = await projectMessagingEvent(fake.tx, {
+    eventId: randomUUID(),
+    type: 'message.deleted',
+    channelId: randomUUID(),
+    messageId: '6c3a1b40-9e7a-11f0-8de9-0242ac120002',
+    serverId: randomUUID(),
+  });
+  assert.deepEqual(result, { changed: 1, effects: [] });
 });

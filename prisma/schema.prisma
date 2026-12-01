@@ -123,7 +123,21 @@ model Mention {
   @@id([userId, messageId])
   @@index([userId, channelId, createdAt])
   @@index([userId, createdAt(sort: Desc), messageId(sort: Desc)])
+  /// message.deleted borra las menciones de un mensaje para todos sus mencionados.
+  @@index([messageId])
   @@map("mentions")
+}
+
+/// Lápida de un mensaje de canal borrado (message.deleted de discordia-messaging).
+/// Un message.created que llega después (reintento o desorden) no vuelve a guardar
+/// sus menciones. Se purga con el canal (channel.deleted o server.deleted).
+model DeletedMessage {
+  messageId String   @id @map("message_id") @db.Uuid
+  channelId String   @map("channel_id") @db.Uuid
+  deletedAt DateTime @default(now()) @map("deleted_at") @db.Timestamptz(6)
+
+  @@index([channelId])
+  @@map("deleted_messages")
 }
 
 /// Conversación de mensajes directos (dm.created de discordia-messaging): siempre
