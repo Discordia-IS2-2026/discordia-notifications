@@ -407,7 +407,7 @@ export const openapi = {
         operationId: 'getEffectiveNotificationLevel',
         summary: 'Nivel efectivo de notificación de un servidor o canal',
         description:
-          'Servidor silenciado: none (absoluto). Si no: canal silenciado → none; si no, el nivel del canal, el del servidor o el default (mentions), en ese orden. source dice de dónde salió. Requiere ser miembro activo del servidor.',
+          'Servidor silenciado: none (absoluto). Si no: canal silenciado → none; si no, el nivel del canal, el del servidor o el default (mentions), en ese orden. En un hilo (con parentChannelId), la preferencia del hilo si existe; si no, la de su canal padre (source: channel). source dice de dónde salió. Requiere ser miembro activo del servidor.',
         security: [{ UserId: [] }],
         parameters: [
           {
@@ -422,6 +422,14 @@ export const openapi = {
             required: false,
             schema: { type: 'string', format: 'uuid' },
           },
+          {
+            name: 'parentChannelId',
+            in: 'query',
+            required: false,
+            description:
+              'Si channelId es un hilo: su canal padre, cuyas preferencias aplican cuando el hilo no tiene las suyas. Requiere channelId.',
+            schema: { type: 'string', format: 'uuid' },
+          },
         ],
         responses: {
           '200': {
@@ -432,7 +440,7 @@ export const openapi = {
               },
             },
           },
-          '400': errorResponse('serverId o channelId inválidos'),
+          '400': errorResponse('serverId, channelId o parentChannelId inválidos'),
           '401': errorResponse('x-user-id ausente o inválido'),
           '404': errorResponse('No es miembro activo del servidor'),
           '405': methodNotAllowed('GET'),

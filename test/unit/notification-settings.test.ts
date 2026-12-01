@@ -15,6 +15,7 @@ import {
 import type { PendingNotifications } from '../../src/notification-settings/notification-gate.js';
 import {
   DEFAULT_NOTIFICATION_LEVEL,
+  resolveChannelNotificationLevel,
   resolveNotificationLevel,
   shouldNotify,
 } from '../../src/notification-settings/resolve.js';
@@ -96,6 +97,27 @@ test('resolveNotificationLevel: the acceptance criteria, case by case', () => {
     }).level,
     'all',
   );
+});
+
+test('resolveChannelNotificationLevel: the thread setting if any, else the parent one, then the usual rule (729 cases)', () => {
+  for (const server of settingsOf()) {
+    for (const parent of settingsOf()) {
+      for (const channel of settingsOf()) {
+        assert.deepEqual(
+          resolveChannelNotificationLevel({ server, channel, parent }),
+          expected(server, channel ?? parent),
+          JSON.stringify({ server, channel, parent }),
+        );
+      }
+      // Fuera de un hilo (sin parent) es exactamente la regla de siempre.
+      for (const channel of settingsOf()) {
+        assert.deepEqual(
+          resolveChannelNotificationLevel({ server, channel }),
+          resolveNotificationLevel({ server, channel }),
+        );
+      }
+    }
+  }
 });
 
 test('shouldNotify: all notifies everything, mentions only mentions, none nothing', () => {
@@ -352,6 +374,7 @@ test('the immediate gate publishes synchronously as if everyone could see the ch
 interface SettingRow {
   userId: string;
   scopeType: 'server' | 'channel';
+  scopeId?: string;
   level: NotificationLevel | null;
   muted: boolean;
 }
@@ -476,6 +499,78 @@ test('projection: a channel set to mentions overrides a server set to all (no me
 
   const result = await projectMessagingEvent(tx, event);
   assert.equal(result.notifications, undefined);
+});
+
+test('projection in a thread: without its own setting it uses the parent channel one', async () => {
+  const parentChannelId = randomUUID();
+  const [parentMuted, parentAll, threadOwn, defaulted, serverMuted] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ];
+  const event = { ...message([parentMuted, defaulted, serverMuted]), parentChannelId };
+  const { tx, queries } = fakeTx(
+    event,
+    [parentMuted, defaulted, serverMuted],
+    [
+      {
+        userId: parentMuted,
+        scopeType: 'channel',
+        scopeId: parentChannelId,
+        level: null,
+        muted: true,
+      },
+      {
+        userId: parentAll,
+        scopeType: 'channel',
+        scopeId: parentChannelId,
+        level: 'all',
+        muted: false,
+      },
+      {
+        userId: threadOwn,
+        scopeType: 'channel',
+        scopeId: parentChannelId,
+        level: null,
+        muted: true,
+      },
+      { userId: threadOwn, scopeType: 'channel', scopeId: channelId, level: 'all', muted: false },
+      { userId: serverMuted, scopeType: 'server', scopeId: serverId, level: null, muted: true },
+    ],
+  );
+
+  const result = await projectMessagingEvent(tx, event);
+
+  // Una sola consulta, con el hilo y el padre.
+  const settingsQueries = queries.filter((q) => q.includes('FROM notification_settings'));
+  assert.equal(settingsQueries.length, 1);
+  assert.match(settingsQueries[0] ?? '', /scope_id IN \(\?::uuid, \?::uuid\)/);
+  // La fila de mención se guarda siempre (cuenta como no leída).
+  assert.ok(queries.some((q) => q.includes('INSERT INTO mentions')));
+  assert.deepEqual(candidatesOf(result), [
+    { userId: parentMuted, mention: true, allowed: false },
+    { userId: defaulted, mention: true, allowed: true },
+    { userId: serverMuted, mention: true, allowed: false },
+    { userId: parentAll, mention: false, allowed: true },
+    { userId: threadOwn, mention: false, allowed: true },
+  ]);
+});
+
+test('projection: a row of another channel never counts as the parent without parentChannelId', async () => {
+  const other = randomUUID();
+  const user = randomUUID();
+  const event = message([user]);
+  const { tx } = fakeTx(
+    event,
+    [user],
+    [{ userId: user, scopeType: 'channel', scopeId: other, level: null, muted: true }],
+  );
+  // Sin parentChannelId la fila cae como la del canal, igual que hoy (la consulta
+  // real solo trae la del canal: ver test/integration/notification-settings.test.ts).
+  const result = await projectMessagingEvent(tx, event);
+  assert.deepEqual(candidatesOf(result), [{ userId: user, mention: true, allowed: false }]);
 });
 
 test('the processor hands the notifications to the gate only once the event is applied', async () => {

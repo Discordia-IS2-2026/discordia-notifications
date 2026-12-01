@@ -27,7 +27,7 @@ import type {
   PendingNotifications,
 } from '../notification-settings/notification-gate.js';
 import { loadChannelSettings } from '../notification-settings/notification-settings.repository.js';
-import { resolveNotificationLevel, shouldNotify } from '../notification-settings/resolve.js';
+import { resolveChannelNotificationLevel, shouldNotify } from '../notification-settings/resolve.js';
 import { noopPushNotifier } from '../push/notifier.js';
 import type { PushEffect, PushNotifier } from '../push/notifier.js';
 import { noopNotifier } from '../realtime/notifier.js';
@@ -209,7 +209,8 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
  * Notificaciones destacadas (ADR 0005), que decide el gate después del commit:
  * - cada usuario al que se le insertó la fila en `mentions` (applyMessageCreated
  *   solo las inserta en un canal vivo) es candidato por mención, permitido según su
- *   nivel efectivo (canal, servidor o default 'mentions');
+ *   nivel efectivo (canal, servidor o default 'mentions'; en un hilo sin
+ *   preferencia propia, la de su canal padre);
  * - si el mensaje avanzó un canal vivo, cada miembro con nivel efectivo 'all' (que
  *   no sea el autor ni ya esté mencionado) es candidato por mensaje.
  * Las preferencias se leen en una sola consulta, dentro de la transacción.
@@ -233,9 +234,9 @@ export const projectMessageCreated: Projection<MessageCreatedEvent> = async (tx,
   const serverId = mentioned?.serverId ?? live?.serverId;
   if (!serverId) return { changed, effects };
 
-  const settings = await loadChannelSettings(tx, serverId, event.channelId);
+  const settings = await loadChannelSettings(tx, serverId, event.channelId, event.parentChannelId);
   const levelOf = (userId: string) =>
-    resolveNotificationLevel(settings.get(userId.toLowerCase()) ?? {}).level;
+    resolveChannelNotificationLevel(settings.get(userId.toLowerCase()) ?? {}).level;
 
   const candidates: NotificationCandidate[] = [];
   const mentionedIds = new Set<string>();

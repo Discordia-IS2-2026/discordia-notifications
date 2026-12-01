@@ -37,15 +37,26 @@ export const parseChannelSetting = (body: unknown): ScopeSetting & { serverId: s
   return { ...result.data, serverId: result.data.serverId.toLowerCase() };
 };
 
-/** Query de GET /notification-settings/effective: `serverId` y `channelId` opcional. */
+/**
+ * Query de GET /notification-settings/effective: `serverId`, `channelId` opcional y,
+ * si el canal es un hilo, `parentChannelId` opcional (su canal padre).
+ */
 export const parseEffectiveQuery = (
   params: URLSearchParams,
-): { serverId: string; channelId: string | null } => {
+): { serverId: string; channelId: string | null; parentChannelId: string | null } => {
   const serverId = params.get('serverId');
   const channelId = params.get('channelId');
+  const parentChannelId = params.get('parentChannelId');
   if (!isUuid(serverId)) throw new BadRequestError('serverId must be a UUID');
   if (channelId !== null && !isUuid(channelId)) {
     throw new BadRequestError('channelId must be a UUID');
   }
-  return { serverId: serverId.toLowerCase(), channelId: channelId?.toLowerCase() ?? null };
+  if (parentChannelId !== null && (channelId === null || !isUuid(parentChannelId))) {
+    throw new BadRequestError('parentChannelId must be a UUID and needs channelId');
+  }
+  return {
+    serverId: serverId.toLowerCase(),
+    channelId: channelId?.toLowerCase() ?? null,
+    parentChannelId: parentChannelId?.toLowerCase() ?? null,
+  };
 };

@@ -33,7 +33,7 @@ const fakeRepository = ({
   member = true,
   channel = null,
   rows = [],
-  found = { server: null, channel: null },
+  found = { server: null, channel: null, parent: null },
   removed = serverId,
 }: FakeOptions = {}) => {
   const calls: Call[] = [];
@@ -55,8 +55,8 @@ const fakeRepository = ({
       return member;
     },
     knownChannel: async () => channel,
-    find: async (user, server, channel) => {
-      calls.push(['find', user, server, channel]);
+    find: async (user, server, channel, parent) => {
+      calls.push(['find', user, server, channel, parent]);
       return found;
     },
   };
@@ -312,7 +312,11 @@ test('DELETE goes back to inheriting, is idempotent, and announces the cleared s
 
 test('GET /notification-settings/effective resolves channel > server > default', async (t) => {
   const { repository, calls } = fakeRepository({
-    found: { server: { level: 'none', muted: false }, channel: { level: 'all', muted: false } },
+    found: {
+      server: { level: 'none', muted: false },
+      channel: { level: 'all', muted: false },
+      parent: null,
+    },
   });
   const base = await start(t, repository);
 
@@ -341,9 +345,16 @@ test('GET /notification-settings/effective resolves channel > server > default',
     muted: false,
     source: 'server',
   });
-  assert.deepEqual(calls.at(-1), ['find', userId, serverId, undefined]);
+  assert.deepEqual(calls.at(-1), ['find', userId, serverId, undefined, undefined]);
 
-  for (const query of ['', '?serverId=nope', `?serverId=${serverId}&channelId=nope`]) {
+  const parentChannelId = randomUUID();
+  for (const query of [
+    '',
+    '?serverId=nope',
+    `?serverId=${serverId}&channelId=nope`,
+    `?serverId=${serverId}&channelId=${channelId}&parentChannelId=nope`,
+    `?serverId=${serverId}&parentChannelId=${parentChannelId}`,
+  ]) {
     await assertProblemDetails(
       await fetch(`${base}/notification-settings/effective${query}`, request('GET')),
       {
@@ -361,6 +372,44 @@ test('GET /notification-settings/effective resolves channel > server > default',
     ),
     { status: 404, detail: 'server not found' },
   );
+});
+
+test('GET /notification-settings/effective of a thread uses the parent channel when the thread has no setting', async (t) => {
+  const parentChannelId = randomUUID();
+  const { repository, calls } = fakeRepository({
+    found: { server: null, channel: null, parent: { level: null, muted: true } },
+  });
+  const base = await start(t, repository);
+  const response = await fetch(
+    `${base}/notification-settings/effective?serverId=${serverId}&channelId=${channelId}` +
+      `&parentChannelId=${parentChannelId.toUpperCase()}`,
+    request('GET'),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    serverId,
+    channelId,
+    level: 'none',
+    muted: true,
+    source: 'channel',
+  });
+  assert.deepEqual(calls.at(-1), ['find', userId, serverId, channelId, parentChannelId]);
+
+  // La del hilo, si existe, gana; el servidor silenciado sigue siendo absoluto.
+  const own = fakeRepository({
+    found: {
+      server: null,
+      channel: { level: 'all', muted: false },
+      parent: { level: null, muted: true },
+    },
+  });
+  const ownBase = await start(t, own.repository);
+  const ownResponse = await fetch(
+    `${ownBase}/notification-settings/effective?serverId=${serverId}&channelId=${channelId}` +
+      `&parentChannelId=${parentChannelId}`,
+    request('GET'),
+  );
+  assert.equal(((await ownResponse.json()) as { level: string }).level, 'all');
 });
 
 test('notification-settings routes only accept their own methods', async (t) => {

@@ -197,17 +197,19 @@ Silenciar (#64) y nivel por canal o servidor (#65). Decisiones en
 resto. Solo cambian la notificación destacada y el push: los no leídos y el contador de
 menciones siguen igual.
 
-| Endpoint                                                  | Qué hace                                                                                                         |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `GET /notification-settings`                              | `{ servers: [{ serverId, level, muted }], channels: [{ serverId, channelId, level, muted }] }`, solo las propias |
-| `GET /notification-settings/effective?serverId&channelId` | `{ serverId, channelId, level, muted, source }`: nivel efectivo y de dónde sale                                  |
-| `PUT /notification-settings/servers/{serverId}`           | Body `{ "level": "all" \| "mentions" \| "none" \| null, "muted": bool }`. Miembro activo. 200                    |
-| `DELETE /notification-settings/servers/{serverId}`        | Vuelve al default. 204                                                                                           |
-| `PUT /notification-settings/channels/{channelId}`         | Body `{ "serverId", "level", "muted" }`. Miembro activo; el canal, si es conocido, de ese servidor. 200          |
-| `DELETE /notification-settings/channels/{channelId}`      | Vuelve a heredar del servidor. 204                                                                               |
+| Endpoint                                                                  | Qué hace                                                                                                         |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `GET /notification-settings`                                              | `{ servers: [{ serverId, level, muted }], channels: [{ serverId, channelId, level, muted }] }`, solo las propias |
+| `GET /notification-settings/effective?serverId&channelId&parentChannelId` | `{ serverId, channelId, level, muted, source }`: nivel efectivo y de dónde sale                                  |
+| `PUT /notification-settings/servers/{serverId}`                           | Body `{ "level": "all" \| "mentions" \| "none" \| null, "muted": bool }`. Miembro activo. 200                    |
+| `DELETE /notification-settings/servers/{serverId}`                        | Vuelve al default. 204                                                                                           |
+| `PUT /notification-settings/channels/{channelId}`                         | Body `{ "serverId", "level", "muted" }`. Miembro activo; el canal, si es conocido, de ese servidor. 200          |
+| `DELETE /notification-settings/channels/{channelId}`                      | Vuelve a heredar del servidor. 204                                                                               |
 
 Regla: servidor silenciado → nada (absoluto); si no, canal silenciado → nada; si no, el
-nivel del canal, el del servidor o `mentions` (default). `all` avisa cada mensaje
+nivel del canal, el del servidor o `mentions` (default). En un hilo sin preferencia propia
+se usa la de su canal padre (`parentChannelId` de `message.created`; en `/effective`, query
+opcional `parentChannelId`). `all` avisa cada mensaje
 (`channel.notification` + push), `mentions` solo menciones (`@everyone` y roles incluidos)
 y `none` nada. Antes de avisar se pregunta a discordia-servers quién puede ver el canal
 (caché de 45 s, reintentos y circuit breaker); si no responde, no se avisa (fail-closed).
