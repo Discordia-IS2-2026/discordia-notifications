@@ -193,3 +193,104 @@ test('the fallbacks: unavailable never knows; everyoneCanSee sees everything', a
     new Set([ana]),
   );
 });
+
+// ---------------------------------------------------------------------------
+// visibleChannels (H-06): qué canales de una lista ve un usuario.
+// ---------------------------------------------------------------------------
+
+/** servers falso para los dos endpoints, con la verdad en `canSee` (canal → usuarios). */
+const twoWaySetup = (canSee: Map<string, Set<string>>, failing = false) => {
+  const requests: Array<{ url: string; body: Record<string, string[]> }> = [];
+  let clock = 1_000_000;
+  const { entries, logger } = spyLogger();
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as Record<string, string[]>;
+    requests.push({ url, body });
+    if (failing) return new Response('{}', { status: 503 });
+    if (body.channelIds) {
+      const userId = url.split('/internal/users/')[1]!.split('/')[0]!;
+      const visibleChannelIds = body.channelIds.filter((id) => canSee.get(id)?.has(userId));
+      return new Response(JSON.stringify({ userId, visibleChannelIds }), { status: 200 });
+    }
+    const channel = url.split('/internal/channels/')[1]!.split('/')[0]!;
+    const visibleUserIds = (body.userIds ?? []).filter((id) => canSee.get(channel)?.has(id));
+    return new Response(JSON.stringify({ visibleUserIds }), { status: 200 });
+  }) as typeof fetch;
+  const visibility = createChannelVisibility({
+    baseUrl: 'http://servers:4020',
+    logger,
+    fetch: fetchImpl,
+    now: () => clock,
+    sleep: async () => undefined,
+    retryDelaysMs: [],
+  });
+  return {
+    visibility,
+    requests,
+    entries,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
+};
+
+test('visibleChannels asks servers once for the whole list of a user', async () => {
+  const [general, staff, thread] = [randomUUID(), randomUUID(), randomUUID()];
+  const { visibility, requests } = twoWaySetup(
+    new Map([
+      [general, new Set([ana])],
+      [staff, new Set([bruno])],
+      [thread, new Set([bruno])],
+    ]),
+  );
+
+  assert.deepEqual(
+    await visibility.visibleChannels(ana, [general, staff, thread.toUpperCase()]),
+    new Set([general]),
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]?.url, `http://servers:4020/internal/users/${ana}/visible-channels`);
+  assert.deepEqual(requests[0]?.body, { channelIds: [general, staff, thread] });
+});
+
+test('both directions share the cache per channel and user', async () => {
+  const [general, staff] = [randomUUID(), randomUUID()];
+  const { visibility, requests, advance } = twoWaySetup(
+    new Map([
+      [general, new Set([ana, bruno])],
+      [staff, new Set([bruno])],
+    ]),
+  );
+
+  // Un message.created ya preguntó quién ve #general.
+  await visibility.visibleUsers(general, [ana, bruno]);
+  // GET /read-states de ana: #general sale de la caché; solo se pregunta por staff.
+  assert.deepEqual(await visibility.visibleChannels(ana, [general, staff]), new Set([general]));
+  assert.deepEqual(requests.at(-1)?.body, { channelIds: [staff] });
+  // Y al revés: quién ve staff, para ana, ya se sabe.
+  assert.deepEqual(await visibility.visibleUsers(staff, [ana]), new Set());
+  assert.equal(requests.length, 2);
+
+  // Vencido el TTL, se vuelve a preguntar.
+  advance(60_000);
+  await visibility.visibleChannels(ana, [general]);
+  assert.equal(requests.length, 3);
+});
+
+test('visibleChannels: null if servers fails (the caller decides), warned', async () => {
+  const { visibility, entries } = twoWaySetup(new Map(), true);
+  assert.equal(await visibility.visibleChannels(ana, [randomUUID()]), null);
+  assert.equal(
+    entries.some(
+      ([level, , msg]) => level === 'warn' && msg === 'user channel visibility unavailable',
+    ),
+    true,
+  );
+  assert.deepEqual(await visibility.visibleChannels(ana, []), new Set());
+});
+
+test('visibleChannels of the fallbacks: everyone sees everything; unavailable is null', async () => {
+  const id = randomUUID();
+  assert.deepEqual(await everyoneCanSee.visibleChannels(ana, [id]), new Set([id]));
+  assert.equal(await unavailableVisibility.visibleChannels(ana, [id]), null);
+});

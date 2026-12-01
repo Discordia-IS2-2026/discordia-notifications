@@ -526,7 +526,8 @@ test('notification settings against PostgreSQL', async (t) => {
       hiddenFrom.set(channelId, new Set([hidden]));
 
       await send(serverId, channelId, author, [hidden]);
-      assert.deepEqual(kindsFor(hidden), ['mention:false']);
+      // H-06: a quien no ve el canal no le llega nada, ni siquiera mention.received.
+      assert.deepEqual(kindsFor(hidden), []);
       assert.deepEqual(kindsFor(follower), ['channel.notification']);
 
       serversDown = true;

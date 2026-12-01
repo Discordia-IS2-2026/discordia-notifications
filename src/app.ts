@@ -17,6 +17,7 @@ import type { HistoryOptions } from './read-states/read-states.controller.js';
 import type { ReadStatesRepository } from './read-states/read-states.repository.js';
 import type { RealtimeNotifier } from './realtime/notifier.js';
 import { PlatformController } from './platform/controller.js';
+import type { VisibleChannelsFilter } from './read-states/visible-channels-filter.js';
 import type { PlatformDependencies } from './platform/controller.js';
 
 const logger = loggerFor('http');
@@ -37,6 +38,8 @@ export interface AppDependencies {
   };
   /** API de /notification-settings (ADR 0005). Sin él, esas rutas no existen (404). */
   notificationSettings?: NotificationSettingsRepository;
+  /** Canales que ve cada usuario (H-06): /read-states y el historial sin los privados. */
+  visibleChannels?: VisibleChannelsFilter;
 }
 
 /**
@@ -51,9 +54,15 @@ export const createApp = ({
   history,
   push,
   notificationSettings,
+  visibleChannels,
 }: AppDependencies): http.Server => {
   const platformController = platform ? new PlatformController(platform) : null;
-  const readStatesController = new ReadStatesController(readStates, realtime, history);
+  const readStatesController = new ReadStatesController(
+    readStates,
+    realtime,
+    history,
+    visibleChannels,
+  );
   const pushController = push ? new PushController(push.repository, push.vapidPublicKey) : null;
   const settingsController = notificationSettings
     ? new NotificationSettingsController(notificationSettings, realtime)

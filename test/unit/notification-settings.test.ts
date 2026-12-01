@@ -193,25 +193,26 @@ test('notificationEffects: mentions always emit (notify by settings and visibili
   ]);
 });
 
-test('notificationEffects: a mention the user cannot see is counted but not notified', () => {
+test('notificationEffects: a mention the user cannot see emits nothing (H-06), with any settings', () => {
   const { effects, push } = notificationEffects(
-    pending([{ userId: hidden, mention: true, allowed: true }]),
+    pending([
+      { userId: hidden, mention: true, allowed: true },
+      { userId: mutedMention, mention: true, allowed: false },
+    ]),
     new Set(),
   );
-  assert.deepEqual(
-    effects.map((effect) => [effect.type, 'notify' in effect ? effect.notify : null]),
-    [['mention.received', false]],
-  );
+  assert.deepEqual(effects, []);
   assert.deepEqual(push, []);
 });
 
-test('the gate asks servers only for the candidates allowed by their settings', async () => {
+test('the gate asks servers for the mentioned and the candidates allowed by their settings', async () => {
   const asked: string[][] = [];
   const visibility: ChannelVisibility = {
     visibleUsers: async (_channel, userIds) => {
       asked.push([...userIds]);
       return new Set(userIds);
     },
+    visibleChannels: async () => null,
   };
   const { effects, push, realtime, pushNotifier } = recorders();
   const gate = createNotificationGate({
@@ -229,13 +230,17 @@ test('the gate asks servers only for the candidates allowed by their settings', 
   );
   await gate.drain();
 
-  assert.deepEqual(asked, [[mentioned]]);
+  // El mencionado silenciado también: sin verlo, ni siquiera mention.received (H-06).
+  assert.deepEqual(asked, [[mentioned, mutedMention]]);
   assert.equal(effects.length, 2);
   assert.equal(push.length, 1);
 });
 
-test('fail-closed: if servers is unavailable nobody is notified, but mentions still count', async () => {
-  const visibility: ChannelVisibility = { visibleUsers: async () => null };
+test('fail-closed: if servers is unavailable nobody is notified, not even mention.received', async () => {
+  const visibility: ChannelVisibility = {
+    visibleUsers: async () => null,
+    visibleChannels: async () => null,
+  };
   const { effects, push, realtime, pushNotifier } = recorders();
   const gate = createNotificationGate({
     visibility,
@@ -252,10 +257,8 @@ test('fail-closed: if servers is unavailable nobody is notified, but mentions st
   );
   await gate.drain();
 
-  assert.deepEqual(
-    effects.map((effect) => [effect.type, 'notify' in effect ? effect.notify : null]),
-    [['mention.received', false]],
-  );
+  // La mención quedó guardada; el contador se recupera con GET /read-states.
+  assert.deepEqual(effects, []);
   assert.deepEqual(push, []);
 });
 
@@ -324,9 +327,9 @@ test('nothing is warned when visibility is known or nobody was going to be notif
 
   // Se sabe (aunque no lo vea nadie): no es un bloqueo.
   gate.publish(pending([{ userId: hidden, mention: true, allowed: true }]));
-  // Nadie habilitado por sus preferencias: ni se pregunta a servers.
+  // Nadie a quien avisar (sin candidatos): ni se pregunta a servers.
   answer = null;
-  gate.publish(pending([{ userId: mutedMention, mention: true, allowed: false }]));
+  gate.publish(pending([]));
   await gate.drain();
 
   assert.deepEqual(entries, []);
@@ -583,10 +586,90 @@ test('the processor hands the notifications to the gate only once the event is a
   } as unknown as TransactionalDb;
   const process = createEventProcessor(db, projectMessagingEvent, undefined, undefined, {
     publish: (p) => handed.push(p),
+    publishActivity: () => undefined,
     drain: async () => undefined,
   });
 
   assert.equal(await process(event), 'applied');
   assert.equal(handed.length, 1);
   assert.equal(handed[0]?.candidates[0]?.userId, user);
+});
+
+// ---------------------------------------------------------------------------
+// channel.activity solo a los miembros que ven el canal (H-06).
+// ---------------------------------------------------------------------------
+
+const activity = {
+  serverId,
+  channelId,
+  lastMessageId: messageId,
+  lastMessageAt: createdAt,
+  authorId,
+};
+
+test('publishActivity: only to the members that can see the channel, through their user rooms', async () => {
+  const { effects, realtime, pushNotifier } = recorders();
+  const asked: string[][] = [];
+  const gate = createNotificationGate({
+    visibility: {
+      visibleUsers: async (_channel, userIds) => {
+        asked.push([...userIds]);
+        return new Set([mentioned]);
+      },
+      visibleChannels: async () => null,
+    },
+    realtime,
+    push: pushNotifier,
+    logger: spyLogger().logger,
+    activeMembers: async () => [mentioned, hidden],
+  });
+
+  gate.publishActivity(activity);
+  await gate.drain();
+
+  assert.deepEqual(asked, [[mentioned, hidden]]);
+  assert.deepEqual(effects, [{ type: 'channel.activity', ...activity, recipients: [mentioned] }]);
+});
+
+test('publishActivity: fail-closed with servers down (warned), nothing if nobody sees it', async () => {
+  const { entries, logger } = spyLogger();
+  const { effects, realtime, pushNotifier } = recorders();
+  let answer: Set<string> | null = null;
+  const gate = createNotificationGate({
+    visibility: { visibleUsers: async () => answer, visibleChannels: async () => null },
+    realtime,
+    push: pushNotifier,
+    logger,
+    activeMembers: async () => [hidden],
+  });
+
+  gate.publishActivity(activity);
+  await gate.drain();
+  assert.deepEqual(effects, []);
+  assert.equal(
+    entries.filter(([, , msg]) => msg?.includes('channel visibility unknown')).length,
+    1,
+  );
+
+  answer = new Set();
+  gate.publishActivity({ ...activity, channelId: randomUUID() });
+  await gate.drain();
+  assert.deepEqual(effects, []);
+});
+
+test('publishActivity without activeMembers (or the immediate gate): the whole server, as before', async () => {
+  const { effects, realtime, pushNotifier } = recorders();
+  const gate = createNotificationGate({
+    visibility: { visibleUsers: async () => null, visibleChannels: async () => null },
+    realtime,
+    push: pushNotifier,
+    logger: spyLogger().logger,
+  });
+  gate.publishActivity(activity);
+  await gate.drain();
+  immediateNotificationGate(realtime, pushNotifier).publishActivity(activity);
+  assert.deepEqual(effects, [
+    { type: 'channel.activity', ...activity },
+    { type: 'channel.activity', ...activity },
+  ]);
 });

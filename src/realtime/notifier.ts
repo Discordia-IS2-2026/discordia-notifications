@@ -54,7 +54,11 @@ export interface ChannelActivity {
 /** Lo que cambió en el servidor por un evento ya commiteado, para reflejarlo en los sockets. */
 export type RealtimeEffect =
   | { type: 'platform.status.updated' }
-  | ({ type: 'channel.activity' } & ChannelActivity)
+  /**
+   * Sin `recipients`: a todo el servidor (sin visibilidad, tests). Con `recipients`: solo
+   * a la room de cada uno de esos usuarios (los que ven el canal, H-06).
+   */
+  | ({ type: 'channel.activity'; recipients?: readonly string[] } & ChannelActivity)
   | { type: 'membership.joined'; userId: string; serverId: string }
   | { type: 'membership.left'; userId: string; serverId: string; reason: string; revokedAt: Date }
   | { type: 'server.closed'; serverId: string }
@@ -228,16 +232,25 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         return;
       }
       case 'channel.activity': {
-        const { serverId, channelId, lastMessageId, lastMessageAt, authorId } = effect;
-        attempt(effect.type, { serverId, channelId }, () => {
-          io.to(serverRoom(serverId)).emit(CHANNEL_ACTIVITY, {
-            serverId,
-            channelId,
-            lastMessageId,
-            lastMessageAt: lastMessageAt.toISOString(),
-            authorId,
+        const { serverId, channelId, lastMessageId, lastMessageAt, authorId, recipients } = effect;
+        const payload = {
+          serverId,
+          channelId,
+          lastMessageId,
+          lastMessageAt: lastMessageAt.toISOString(),
+          authorId,
+        };
+        if (!recipients) {
+          attempt(effect.type, { serverId, channelId }, () => {
+            io.to(serverRoom(serverId)).emit(CHANNEL_ACTIVITY, payload);
           });
-        });
+          return;
+        }
+        for (const userId of recipients) {
+          attempt(effect.type, { serverId, channelId, userId }, () => {
+            io.to(userRoom(userId)).emit(CHANNEL_ACTIVITY, payload);
+          });
+        }
         return;
       }
       case 'membership.joined': {

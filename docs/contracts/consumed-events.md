@@ -188,6 +188,10 @@ Evento plano, sin envoltura (`publishEvent` en
   - Upsert en `read_states` del autor con
     `last_read_at = GREATEST(existente, createdAt)`: tu propio mensaje no te deja el
     canal como no leído.
+  - Antes de la transacción (H-06), los ids de `mentions` que no pueden ver el canal se
+    descartan (`POST /internal/channels/{id}/visibility` de servers, con caché): no se les
+    guarda la mención ni se les avisa. Cubre `@everyone` y las menciones de rol, que
+    llegan expandidas por usuario. Si servers no responde, se guardan todas, como antes.
   - Por cada id de `mentions` (excluyendo al `authorId`): inserta una fila en `mentions`
     (una notificación por usuario mencionado, idempotente por `(user_id, message_id)`),
     **solo si el canal, tal como quedó, está vivo**: con `server_id` conocido y sin
