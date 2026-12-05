@@ -20,4 +20,10 @@ export const unusedReadStates: ReadStatesRepository = {
   listHistory: async () => {
     throw new Error('read-states repository must not be used here');
   },
+  countUnreadOwnershipTransfers: async () => {
+    throw new Error('read-states repository must not be used here');
+  },
+  ackOwnershipTransfers: async () => {
+    throw new Error('read-states repository must not be used here');
+  },
 };

@@ -9,12 +9,12 @@ No publica eventos en RabbitMQ. Los efectos de tiempo real
 
 ## Colas
 
-| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                                                                                                                                       |
-| ----------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated`, `server.updated`, `report.created`, `report.resolved`, `member.timeout.updated`, `member.timeout.expired` |
-| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `message.deleted`, `dm.created`                                                                                                                                                                                 |
-| `discordia-notifications.voice`     | `discordia.voice` (`RABBITMQ_VOICE_EXCHANGE`)         | `call.incoming`                                                                                                                                                                                                                    |
-| `discordia-notifications.users`     | `discordia.users` (`RABBITMQ_USERS_EXCHANGE`)         | `friend.request.created`, `friend.request.accepted`, `friend.removed`                                                                                                                                                              |
+| Cola                                | Exchange (tipo topic)                                 | Routing keys                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `discordia-notifications.servers`   | `discordia.servers` (`RABBITMQ_SERVERS_EXCHANGE`)     | `membership.added`, `membership.revoked`, `server.deleted`, `channel.deleted`, `server.suspended`, `server.reactivated`, `server.updated`, `report.created`, `report.resolved`, `member.timeout.updated`, `member.timeout.expired`, `ownership.transfer.requested`, `ownership.transfer.rejected`, `ownership.transfer.cancelled`, `ownership.transferred` |
+| `discordia-notifications.messaging` | `discordia.messaging` (`RABBITMQ_MESSAGING_EXCHANGE`) | `message.created`, `message.deleted`, `dm.created`                                                                                                                                                                                                                                                                                                         |
+| `discordia-notifications.voice`     | `discordia.voice` (`RABBITMQ_VOICE_EXCHANGE`)         | `call.incoming`                                                                                                                                                                                                                                                                                                                                            |
+| `discordia-notifications.users`     | `discordia.users` (`RABBITMQ_USERS_EXCHANGE`)         | `friend.request.created`, `friend.request.accepted`, `friend.removed`                                                                                                                                                                                                                                                                                      |
 
 Todas las colas son durables y tienen su DLQ: `<cola>.dlq`, detrás del exchange
 `discordia.notifications.dlx` (direct, routing key = nombre de la cola).
@@ -93,6 +93,11 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
     el servidor ni sus canales.
   - Emite `server.deleted` a `server:{serverId}` y después saca todos los sockets de
     esa room (ver `socket-events.md`).
+  - Las solicitudes de transferencia de propiedad pendientes del servidor quedan
+    `CANCELLED` (`resolved_at = deletedAt`), sin push. A los dos usuarios de cada una
+    se les emite `ownership_transfer.updated` con `reason: "SERVER_DELETED"`. Los
+    avisos del servidor dejan de contar y de aparecer en el historial (como las
+    menciones de un servidor borrado).
 
 ### `server.suspended` / `server.reactivated`
 
@@ -156,6 +161,40 @@ La copia en la raíz se ignora. Un mensaje sin `payload` es inválido y va a la 
   `processed_events`, así una reentrega no avisa dos veces. Tampoco genera
   notificaciones persistentes ni push.
 - Emite `member.timeout.changed` (ver `socket-events.md`).
+
+### Transferencias de propiedad
+
+`ownership.transfer.requested`, `ownership.transfer.rejected`,
+`ownership.transfer.cancelled` y `ownership.transferred` (aceptada). Tabla
+`ownership_transfer_notifications`: una fila por usuario y transferencia, con su
+propio estado de lectura (`read_at`). No pasan por las preferencias de notificación
+(ni silenciado ni niveles) y no suman al contador de menciones; el push solo respeta
+`push_enabled`.
+
+- **Campos usados:**
+  - `requested`: `payload.transferId`, `serverId`, `fromOwnerId`, `toUserId` y
+    `requestedAt`.
+  - `rejected`: lo mismo más `resolvedAt`.
+  - `cancelled`: lo mismo más `resolvedAt` y `reason` (`OWNER`, `RECIPIENT_LEFT`,
+    `RECIPIENT_KICKED`, `RECIPIENT_BANNED`; se acepta cualquier texto, un motivo nuevo
+    no va a la DLQ).
+  - `ownership.transferred`: `payload.transferId`, `serverId`, `previousOwnerId`
+    (dueño), `newOwnerId` (destinatario), `transferredAt` y `requestedAt` (opcional:
+    los eventos anteriores a este cambio no lo traen; sin él se usa `transferredAt`).
+- **Efecto** (con el lock del servidor; nada en un servidor borrado):
+  - `requested`: inserta la solicitud del destinatario (`kind = 'request'`, `PENDING`,
+    `created_at = requestedAt`). Si ya existía (aunque esté resuelta), no hace nada.
+  - Resoluciones: la solicitud pasa a `ACCEPTED`/`REJECTED`/`CANCELLED` con
+    `resolved_at`, solo si seguía `PENDING` (la primera resolución vale). Si su
+    `requested` no había llegado, se inserta ya resuelta y el tardío no la reabre.
+  - Aceptada o rechazada (y solo si esa resolución fue la que valió): inserta el aviso
+    del resultado al dueño (`kind = 'accepted' | 'rejected'`, `created_at =
+resolvedAt`). Cancelada: ningún aviso nuevo.
+  - **`ownership.transferred` de más de 24 h** (`now() - transferredAt`) no hace nada:
+    es el backlog que servers acumuló mientras nadie consumía este evento.
+- Si cambió algo, emite `ownership_transfer.updated` a los dos usuarios (ver
+  `socket-events.md`) y manda push (ver `push-notifications.md`): al destinatario por
+  una solicitud nueva y al dueño por el resultado. Una cancelación no manda push.
 
 ## discordia-messaging
 

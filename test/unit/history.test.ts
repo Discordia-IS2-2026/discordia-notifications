@@ -55,10 +55,41 @@ test('a cursor this service did not produce is rejected', () => {
 });
 
 test('limit defaults to 20 and accepts 1 to 50', () => {
-  assert.deepEqual(query(''), { limit: 20, cursor: null });
+  assert.deepEqual(query(''), { limit: 20, cursor: null, types: ['mention', 'dm'] });
   assert.equal(query('limit=1').limit, 1);
   assert.equal(query('limit=50').limit, 50);
-  assert.deepEqual(query(`limit=5&cursor=${encodeHistoryCursor(cursor)}`), { limit: 5, cursor });
+  assert.deepEqual(query(`limit=5&cursor=${encodeHistoryCursor(cursor)}`), {
+    limit: 5,
+    cursor,
+    types: ['mention', 'dm'],
+  });
+});
+
+test('types is opt-in: without it, mentions and DMs as always; ownership only when asked', () => {
+  assert.deepEqual(query('types=ownership').types, ['ownership']);
+  assert.deepEqual(query('types=mention,dm,ownership').types, ['mention', 'dm', 'ownership']);
+  assert.deepEqual(query('types=dm').types, ['dm']);
+  for (const search of [
+    'types=',
+    'types=reaction',
+    'types=mention,mention',
+    'types=mention,',
+    'types=Ownership',
+  ]) {
+    assert.throws(
+      () => query(search),
+      {
+        status: 400,
+        detail: 'types must be a comma-separated list of mention, dm and ownership',
+      },
+      search,
+    );
+  }
+});
+
+test('an ownership cursor round-trips with the transferId in messageId', () => {
+  const ownership = { ...cursor, type: 'ownership' as const };
+  assert.deepEqual(decodeHistoryCursor(encodeHistoryCursor(ownership)), ownership);
 });
 
 test('an invalid limit or cursor is a bad request', () => {
@@ -93,6 +124,10 @@ const mentionRow = (n: number): HistoryRow => ({
   authorId: 'author',
   conversationId: null,
   senderId: null,
+  kind: null,
+  status: null,
+  actorId: null,
+  resolvedAt: null,
 });
 const dmRow: HistoryRow = {
   type: 'dm',
@@ -105,6 +140,26 @@ const dmRow: HistoryRow = {
   authorId: null,
   conversationId: 'conversation',
   senderId: 'sender',
+  kind: null,
+  status: null,
+  actorId: null,
+  resolvedAt: null,
+};
+const ownershipRow: HistoryRow = {
+  type: 'ownership',
+  createdAt: new Date(Date.UTC(2026, 9, 19, 10, 0)),
+  cursorAt: '2026-10-19T10:00:00.000000Z',
+  messageId: '7a1c2c1e-6b1f-4c47-9d0c-1f2b3c4d5e6f',
+  read: true,
+  serverId: 'server',
+  channelId: null,
+  authorId: null,
+  conversationId: null,
+  senderId: null,
+  kind: 'accepted',
+  status: 'ACCEPTED',
+  actorId: 'recipient',
+  resolvedAt: new Date(Date.UTC(2026, 9, 19, 10, 0)),
 };
 
 const start = async (
@@ -170,8 +225,43 @@ test('GET /read-states/history asks for one extra row within the window and maps
     nextCursor: null,
   });
   assert.deepEqual(pages, [
-    [userId, { since: new Date('2026-09-19T15:00:00.000Z'), limit: 21, after: null }],
+    [
+      userId,
+      {
+        since: new Date('2026-09-19T15:00:00.000Z'),
+        limit: 21,
+        after: null,
+        types: ['mention', 'dm'],
+      },
+    ],
   ]);
+});
+
+test('GET /read-states/history?types=… passes the types and maps ownership items', async (t) => {
+  const { get, pages } = await start(t, [ownershipRow]);
+
+  const response = await get('?types=mention,dm,ownership');
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    items: [
+      {
+        id: `ownership:${ownershipRow.messageId}`,
+        type: 'ownership',
+        kind: 'accepted',
+        createdAt: ownershipRow.createdAt.toISOString(),
+        read: true,
+        serverId: 'server',
+        transferId: ownershipRow.messageId,
+        actorId: 'recipient',
+        status: 'ACCEPTED',
+        resolvedAt: ownershipRow.createdAt.toISOString(),
+      },
+    ],
+    nextCursor: null,
+  });
+  assert.deepEqual(pages[0]?.[1].types, ['mention', 'dm', 'ownership']);
+  await assertProblemDetails(await get('?types=nope'), { status: 400 });
 });
 
 test('a full page returns the cursor of its last item, which the next request decodes', async (t) => {

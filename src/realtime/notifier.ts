@@ -23,6 +23,8 @@ export const REPORT_CREATED = 'report.created';
 export const REPORT_RESOLVED = 'report.resolved';
 export const MEMBER_TIMEOUT_CHANGED = 'member.timeout.changed';
 export const FRIEND_UPDATED = 'friend.updated';
+export const OWNERSHIP_TRANSFER_UPDATED = 'ownership_transfer.updated';
+export const OWNERSHIP_TRANSFER_READ_STATE = 'ownership_transfer.read_state';
 
 /**
  * Qué le pasó a la amistad, visto por quien recibe el aviso (US Amigos):
@@ -151,6 +153,22 @@ export type RealtimeEffect =
       notices: ReadonlyArray<{ recipientId: string; kind: FriendUpdateKind; userId: string }>;
       at: Date;
     }
+  /**
+   * Una transferencia de propiedad cambió (pedida, aceptada, rechazada o cancelada):
+   * a cada uno de los dos usuarios (destinatario y dueño) con sus avisos de
+   * transferencia sin leer. Solo ids: el cliente vuelve a pedir la lista a servers.
+   */
+  | {
+      type: 'ownership_transfer.updated';
+      transferId: string;
+      serverId: string;
+      status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
+      /** Solo en CANCELLED: el motivo que mandó servers (null si no hay). */
+      reason: string | null;
+      notices: ReadonlyArray<{ userId: string; unreadCount: number }>;
+    }
+  /** userId marcó leídos sus avisos de transferencia: a sus otras pestañas y dispositivos. */
+  | { type: 'ownership_transfer.read'; userId: string; unreadCount: number }
   /** El punto de lectura de userId en la conversación avanzó (su propio DM). */
   | {
       type: 'dm.read';
@@ -411,6 +429,28 @@ export const createRealtimeNotifier = (io: RealtimeServer, logger: Logger): Real
         }
         return;
       }
+      case 'ownership_transfer.updated': {
+        const { transferId, serverId, status, reason } = effect;
+        for (const { userId, unreadCount } of effect.notices) {
+          attempt(OWNERSHIP_TRANSFER_UPDATED, { userId, transferId }, () => {
+            io.to(userRoom(userId)).emit(OWNERSHIP_TRANSFER_UPDATED, {
+              transferId,
+              serverId,
+              status,
+              reason,
+              unreadCount,
+            });
+          });
+        }
+        return;
+      }
+      case 'ownership_transfer.read':
+        attempt(OWNERSHIP_TRANSFER_READ_STATE, { userId: effect.userId }, () => {
+          io.to(userRoom(effect.userId)).emit(OWNERSHIP_TRANSFER_READ_STATE, {
+            unreadCount: effect.unreadCount,
+          });
+        });
+        return;
       case 'dm.read':
         emitDirectRead(effect.userId, effect.conversationId, effect.lastReadAt, effect.unreadCount);
         return;

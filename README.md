@@ -106,6 +106,8 @@ Contrato completo en `GET /openapi.json` y Swagger UI en `http://localhost:4040/
 | `POST /read-states/directs/:conversationId/ack` | Igual que el ack de canal, para una conversación de DM. Solo participantes: si no, 404. 204                                                                                                                           |
 | `POST /read-states/ack-all`                     | Marca todo como leído hasta `now()`, canales y DMs. 204                                                                                                                                                               |
 | `GET /read-states/history`                      | Centro de notificaciones: menciones y DMs recibidos en los últimos `NOTIFICATION_HISTORY_DAYS` días, del más nuevo al más viejo, con `read`. Query `limit` (1-50, default 20) y `cursor`. `{ "items", "nextCursor" }` |
+| `GET /read-states/ownership-transfers`          | Avisos de transferencia de propiedad sin leer (el punto de la campana): `{ "unreadCount" }`                                                                                                                           |
+| `POST /read-states/ownership-transfers/ack`     | Marca leídos los avisos de transferencia (no cambia ninguna transferencia). 204                                                                                                                                       |
 
 Canales que el usuario no puede ver (H-06): `GET /read-states` y el historial no los
 incluyen, y tampoco sus hilos. notifications le pregunta a servers en una sola llamada
@@ -121,6 +123,12 @@ tablas `mentions` y `direct_inbox` (no hay tabla propia) y `read` usa el mismo p
 lectura que los no leídos. Solo canales vivos de servidores con membresía activa y
 conversaciones propias. Para la página siguiente se manda `nextCursor` como `cursor`; es
 `null` en la última. Decisiones en [ADR 0004](docs/adr/ADR-0004-notification-history.md).
+
+Con `types=mention,dm,ownership` (opt-in; sin `types` el historial es el de siempre)
+también vienen los avisos de transferencia de propiedad (`{ id: "ownership:<transferId>",
+type: "ownership", kind, createdAt, read, serverId, transferId, actorId, status,
+resolvedAt }`), de la tabla `ownership_transfer_notifications`. Ver
+`docs/contracts/consumed-events.md` (Transferencias de propiedad).
 
 ```bash
 curl -s "http://localhost:4040/read-states/history?limit=20" -H "x-user-id: $USER_ID"

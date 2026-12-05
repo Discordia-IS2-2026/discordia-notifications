@@ -361,6 +361,48 @@ una conversación como canal.
 { "kind": "request_received", "userId": "uuid", "at": "ISO" }
 ```
 
+### `ownership_transfer.updated`
+
+- **Room:** `user:{id}` de cada uno de los dos usuarios de la transferencia (el
+  destinatario y el dueño), una emisión por usuario.
+- **Cuándo:** después de procesar un `ownership.transfer.requested`,
+  `ownership.transfer.rejected`, `ownership.transfer.cancelled` u
+  `ownership.transferred` que cambió algo, y por cada solicitud pendiente que cancela un
+  `server.deleted`. No se reemite si el `eventId` ya estaba procesado ni si el evento
+  llegó tarde (0 filas).
+- **`status`:** el estado de la transferencia: `PENDING` (pedida), `ACCEPTED`,
+  `REJECTED` o `CANCELLED`.
+- **`reason`:** solo con `CANCELLED`: `OWNER`, `RECIPIENT_LEFT`, `RECIPIENT_KICKED`,
+  `RECIPIENT_BANNED` (de servers) o `SERVER_DELETED`; `null` en los demás.
+- **`unreadCount`:** avisos de transferencia sin leer de quien lo recibe, después del
+  cambio (el punto de la campana, igual que `GET /read-states/ownership-transfers`). No
+  es el contador de menciones.
+- **Uso:** es un aviso de sincronización, no una notificación: no se muestra como toast.
+  El cliente vuelve a pedir la lista a servers (`GET /ownership-transfers/me`) para la
+  corona y fija el punto de la campana con `unreadCount`.
+
+```json
+{
+  "transferId": "uuid",
+  "serverId": "uuid",
+  "status": "CANCELLED",
+  "reason": "RECIPIENT_LEFT",
+  "unreadCount": 0
+}
+```
+
+### `ownership_transfer.read_state`
+
+- **Room:** `user:{id}`.
+- **Cuándo:** después de `POST /read-states/ownership-transfers/ack`, para las otras
+  pestañas y dispositivos del usuario.
+- `POST /read-states/ack-all` no lo emite: su `read_state.updated` con `readAllAt`
+  también deja en 0 los avisos de transferencia.
+
+```json
+{ "unreadCount": 0 }
+```
+
 ## Garantías
 
 - Los emits van siempre después del commit, nunca dentro de la transacción.

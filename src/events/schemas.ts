@@ -113,6 +113,48 @@ export const memberTimeoutExpiredSchema = serversEnvelope(
   z.object({ serverId: id, userId: id }),
 );
 
+// Transferencia de propiedad de un servidor (avisos al destinatario y al dueño).
+// Todos traen la transferencia completa para tolerar desorden: una resolución que
+// llega antes que su requested igual deja la fila resuelta.
+const ownershipTransfer = {
+  transferId: id,
+  serverId: id,
+  fromOwnerId: id,
+  toUserId: id,
+  requestedAt: timestamp,
+};
+
+export const ownershipTransferRequestedSchema = serversEnvelope(
+  'ownership.transfer.requested',
+  z.object(ownershipTransfer),
+);
+
+export const ownershipTransferRejectedSchema = serversEnvelope(
+  'ownership.transfer.rejected',
+  z.object({ ...ownershipTransfer, resolvedAt: timestamp }),
+);
+
+// reason: OWNER (la canceló el dueño), RECIPIENT_LEFT, RECIPIENT_KICKED o
+// RECIPIENT_BANNED. Se acepta cualquier texto: un motivo nuevo no debe ir a la DLQ.
+export const ownershipTransferCancelledSchema = serversEnvelope(
+  'ownership.transfer.cancelled',
+  z.object({ ...ownershipTransfer, resolvedAt: timestamp, reason: z.string().min(1) }),
+);
+
+// Aceptada: el evento que ya publicaba servers. requestedAt es nuevo y opcional
+// (los eventos viejos no lo traen); sin él, la solicitud toma transferredAt.
+export const ownershipTransferredSchema = serversEnvelope(
+  'ownership.transferred',
+  z.object({
+    transferId: id,
+    serverId: id,
+    previousOwnerId: id,
+    newOwnerId: id,
+    transferredAt: timestamp,
+    requestedAt: timestamp.optional(),
+  }),
+);
+
 // --- discordia-messaging: evento plano, sin envoltura ---
 
 export const messageCreatedSchema = z.object({
@@ -258,6 +300,15 @@ export type ReportCreatedEvent = z.infer<typeof reportCreatedSchema>;
 export type ReportResolvedEvent = z.infer<typeof reportResolvedSchema>;
 export type MemberTimeoutUpdatedEvent = z.infer<typeof memberTimeoutUpdatedSchema>;
 export type MemberTimeoutExpiredEvent = z.infer<typeof memberTimeoutExpiredSchema>;
+export type OwnershipTransferRequestedEvent = z.infer<typeof ownershipTransferRequestedSchema>;
+export type OwnershipTransferRejectedEvent = z.infer<typeof ownershipTransferRejectedSchema>;
+export type OwnershipTransferCancelledEvent = z.infer<typeof ownershipTransferCancelledSchema>;
+export type OwnershipTransferredEvent = z.infer<typeof ownershipTransferredSchema>;
+export type OwnershipTransferEvent =
+  | OwnershipTransferRequestedEvent
+  | OwnershipTransferRejectedEvent
+  | OwnershipTransferCancelledEvent
+  | OwnershipTransferredEvent;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
 export type MessageDeletedEvent = z.infer<typeof messageDeletedSchema>;
 export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
@@ -281,6 +332,7 @@ export type ServersEvent =
   | ReportCreatedEvent
   | ReportResolvedEvent
   | MemberTimeoutUpdatedEvent
-  | MemberTimeoutExpiredEvent;
+  | MemberTimeoutExpiredEvent
+  | OwnershipTransferEvent;
 
 export type ConsumedEvent = ServersEvent | MessagingEvent | VoiceEvent | UsersEvent;

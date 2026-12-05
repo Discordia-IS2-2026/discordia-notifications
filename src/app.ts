@@ -91,6 +91,17 @@ export const createApp = ({
         return;
       }
 
+      // Antes de la ruta genérica /read-states/:channelId/ack.
+      if (/^\/read-states\/ownership-transfers\/?$/.test(pathname)) {
+        await readStatesController.ownershipTransfers(req, res);
+        return;
+      }
+
+      if (/^\/read-states\/ownership-transfers\/ack\/?$/.test(pathname)) {
+        await readStatesController.ackOwnershipTransfers(req, res);
+        return;
+      }
+
       const directAckRoute = /^\/read-states\/directs\/([^/]+)\/ack\/?$/.exec(pathname);
       if (directAckRoute) {
         await readStatesController.ackDirect(req, res, directAckRoute[1]);

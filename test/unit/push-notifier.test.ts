@@ -73,6 +73,10 @@ const setup = ({ targets = [target()], count = 1, responses = [], options = {} }
         counted.push(['channel', user, channel]);
         return count > 0;
       },
+      ownershipTransferCount: async (user, transfer, kind) => {
+        counted.push([`ownership:${kind}`, user, transfer]);
+        return count;
+      },
     },
     sender,
     logger,
@@ -477,4 +481,89 @@ test('the web-push sender validates the VAPID keys when created', () => {
       subject: 'mailto:equipo@discordia.local',
     }),
   );
+});
+
+// --- Transferencias de propiedad (sin NotificationGate: solo push_enabled vía listTargets) ---
+
+const transferId = randomUUID();
+const ownershipRequest: PushEffect = {
+  type: 'ownership_transfer',
+  kind: 'request',
+  userId,
+  serverId,
+  transferId,
+};
+
+test('an ownership request push carries the pending count, a shared tag and no names', () => {
+  assert.deepEqual(buildPushPayload(ownershipRequest, 1), {
+    type: 'ownership_transfer',
+    kind: 'request',
+    title: 'Transferencia de propiedad',
+    body: 'Te pidieron que aceptes la propiedad de un servidor',
+    tag: 'ownership:requests',
+    url: `/servers/${serverId}?ownershipTransfers=open`,
+    serverId,
+    transferId,
+    pendingCount: 1,
+  });
+  assert.equal(
+    buildPushPayload(ownershipRequest, 3).body,
+    'Tenés 3 solicitudes de transferencia pendientes',
+  );
+});
+
+test('the owner gets the result (accepted or rejected) with its own tag', () => {
+  for (const [kind, title, body] of [
+    [
+      'accepted',
+      'Transferencia aceptada',
+      'Aceptaron la transferencia de propiedad de tu servidor',
+    ],
+    [
+      'rejected',
+      'Transferencia rechazada',
+      'Rechazaron la transferencia de propiedad de tu servidor',
+    ],
+  ] as const) {
+    assert.deepEqual(buildPushPayload({ ...ownershipRequest, kind }, 1), {
+      type: 'ownership_transfer',
+      kind,
+      title,
+      body,
+      tag: `ownership:${transferId}`,
+      url: `/servers/${serverId}`,
+      serverId,
+      transferId,
+      pendingCount: null,
+    });
+  }
+});
+
+test('Expo data for a transfer carries only kind and ids', () => {
+  assert.deepEqual(buildExpoPushData(ownershipRequest), {
+    type: 'ownership_transfer',
+    kind: 'request',
+    serverId,
+    transferId,
+  });
+});
+
+test('an ownership push asks for its count and is skipped when it is 0 (resolved or read)', async () => {
+  const { expo, batches } = fakeExpo();
+  const pending = setup({ targets: [target(), device()], count: 2, options: { expo } });
+
+  await pending.run(ownershipRequest);
+
+  assert.deepEqual(pending.counted, [['ownership:request', userId, transferId]]);
+  assert.deepEqual(pending.sent[0]?.payload, buildPushPayload(ownershipRequest, 2));
+  assert.deepEqual(batches[0]?.content, {
+    title: 'Transferencia de propiedad',
+    body: 'Tenés 2 solicitudes de transferencia pendientes',
+    data: { type: 'ownership_transfer', kind: 'request', serverId, transferId },
+  });
+
+  const resolved = setup({ count: 0 });
+  await resolved.run({ ...ownershipRequest, kind: 'accepted' });
+  assert.deepEqual(resolved.counted, [['ownership:accepted', userId, transferId]]);
+  assert.deepEqual(resolved.sent, []);
 });

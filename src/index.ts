@@ -113,6 +113,7 @@ const main = async (): Promise<void> => {
       exchange: config.rabbitmq.serversExchange,
       logger: loggerFor('servers-consumer'),
       realtime,
+      push,
     }),
   );
   await rabbitmq.addSetup(

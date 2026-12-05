@@ -22,6 +22,14 @@ import {
   isLiveChannel,
 } from '../projections/projections.js';
 import type { Tx } from '../projections/projections.js';
+import {
+  applyOwnershipTransferCancelled,
+  applyOwnershipTransferRejected,
+  applyOwnershipTransferRequested,
+  applyOwnershipTransferred,
+  cancelOwnershipTransfersOfServer,
+} from '../projections/ownership-transfers.js';
+import type { OwnershipTransferApplied } from '../projections/ownership-transfers.js';
 import { immediateNotificationGate } from '../notification-settings/notification-gate.js';
 import type {
   NotificationCandidate,
@@ -31,6 +39,7 @@ import type {
 import { loadChannelSettings } from '../notification-settings/notification-settings.repository.js';
 import { resolveChannelNotificationLevel, shouldNotify } from '../notification-settings/resolve.js';
 import { noopPushNotifier } from '../push/notifier.js';
+import { countUnreadOwnershipTransfers } from '../read-states/ownership-transfers.js';
 import type { PushEffect, PushNotifier } from '../push/notifier.js';
 import { noopNotifier } from '../realtime/notifier.js';
 import type { RealtimeEffect, RealtimeNotifier } from '../realtime/notifier.js';
@@ -122,6 +131,54 @@ export const createEventProcessor =
     return outcome;
   };
 
+/**
+ * Transferencia de propiedad (sin NotificationGate: ni silenciado ni niveles). Si
+ * cambió algo: ownership_transfer.updated a los dos usuarios con sus avisos sin
+ * leer; push al destinatario si es una solicitud nueva y al dueño si se guardó el
+ * resultado (aceptada o rechazada). Una cancelación no manda push.
+ */
+const ownershipTransferResult = (
+  ids: { transferId: string; serverId: string; fromOwnerId: string; toUserId: string },
+  reason: string | null,
+  applied: OwnershipTransferApplied,
+): ProjectionResult => {
+  if (applied.changed === 0) return { changed: 0, effects: [] };
+  const { transferId, serverId, fromOwnerId, toUserId } = ids;
+  const push: PushEffect[] = [];
+  if (applied.requested) {
+    push.push({
+      type: 'ownership_transfer',
+      kind: 'request',
+      userId: toUserId,
+      serverId,
+      transferId,
+    });
+  }
+  if (applied.result) {
+    push.push({
+      type: 'ownership_transfer',
+      kind: applied.result,
+      userId: fromOwnerId,
+      serverId,
+      transferId,
+    });
+  }
+  return {
+    changed: applied.changed,
+    effects: [
+      {
+        type: 'ownership_transfer.updated',
+        transferId,
+        serverId,
+        status: applied.status,
+        reason: applied.status === 'CANCELLED' ? reason : null,
+        notices: applied.unread,
+      },
+    ],
+    push,
+  };
+};
+
 /** Solo los eventos aplicados mueven rooms: uno tardío (0 filas) no toca los sockets. */
 const membershipEffects = (changed: number, effect: RealtimeEffect): ProjectionResult => ({
   changed,
@@ -148,11 +205,32 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
         revokedAt,
       });
     }
-    case 'server.deleted':
-      return membershipEffects(await applyServerDeleted(tx, event), {
-        type: 'server.closed',
-        serverId: event.payload.serverId,
-      });
+    case 'server.deleted': {
+      const { serverId, deletedAt } = event.payload;
+      const changed = await applyServerDeleted(tx, event);
+      const closed = membershipEffects(changed, { type: 'server.closed', serverId });
+      // Con el lock del servidor ya tomado: sus solicitudes pendientes quedan
+      // canceladas, sin aviso; el socket solo les actualiza la lista a los dos.
+      const cancelled = await cancelOwnershipTransfersOfServer(tx, serverId, deletedAt);
+      if (cancelled.length === 0) return closed;
+      const effects: RealtimeEffect[] = [...closed.effects];
+      for (const { transferId, userIds } of cancelled) {
+        effects.push({
+          type: 'ownership_transfer.updated',
+          transferId,
+          serverId,
+          status: 'CANCELLED',
+          reason: 'SERVER_DELETED',
+          notices: await Promise.all(
+            userIds.map(async (userId) => ({
+              userId,
+              unreadCount: await countUnreadOwnershipTransfers(tx, userId),
+            })),
+          ),
+        });
+      }
+      return { changed: changed + cancelled.length, effects };
+    }
     case 'channel.deleted':
       return { changed: await applyChannelDeleted(tx, event), effects: [] };
     // Los sockets siguen en server:{id}: así les llega la reactivación.
@@ -197,6 +275,32 @@ export const projectServersEvent: Projection<ServersEvent> = async (tx, event) =
     case 'member.timeout.expired': {
       const { serverId, userId } = event.payload;
       return { changed: 1, effects: [{ type: 'member.timeout.changed', serverId, userId }] };
+    }
+    case 'ownership.transfer.requested':
+      return ownershipTransferResult(
+        event.payload,
+        null,
+        await applyOwnershipTransferRequested(tx, event),
+      );
+    case 'ownership.transfer.rejected':
+      return ownershipTransferResult(
+        event.payload,
+        null,
+        await applyOwnershipTransferRejected(tx, event),
+      );
+    case 'ownership.transfer.cancelled':
+      return ownershipTransferResult(
+        event.payload,
+        event.payload.reason,
+        await applyOwnershipTransferCancelled(tx, event),
+      );
+    case 'ownership.transferred': {
+      const { transferId, serverId, previousOwnerId, newOwnerId } = event.payload;
+      return ownershipTransferResult(
+        { transferId, serverId, fromOwnerId: previousOwnerId, toUserId: newOwnerId },
+        null,
+        await applyOwnershipTransferred(tx, event),
+      );
     }
     case 'report.resolved': {
       const { reviewerIds, serverId, reportId, status, resolvedBy, resolvedAt } = event.payload;
