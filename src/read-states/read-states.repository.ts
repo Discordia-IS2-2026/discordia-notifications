@@ -1,6 +1,12 @@
 import { Prisma } from '../generated/prisma/client.js';
 import type { PrismaClient } from '../generated/prisma/client.js';
+import { HISTORY_DEFAULT_TYPES } from './history-query.dto.js';
 import type { HistoryCursor, HistoryItemType } from './history-query.dto.js';
+import {
+  countUnreadOwnershipTransfers,
+  ownershipTransferReadStates,
+} from './ownership-transfers.js';
+import type { OwnershipTransferKind, OwnershipTransferStatus } from './ownership-transfers.js';
 import { directReadPoints, unreadDirects } from './unread-directs.js';
 import type { UnreadDirectRow } from './unread-directs.js';
 
@@ -31,20 +37,32 @@ export interface DirectAckResult {
   unreadCount: number;
 }
 
-/** Una mención o un DM recibido, para el centro de notificaciones. Nunca contenido. */
+/**
+ * Una mención, un DM recibido o un aviso de transferencia de propiedad, para el
+ * centro de notificaciones. Nunca contenido.
+ */
 export interface HistoryRow {
   type: HistoryItemType;
   createdAt: Date;
   /** created_at con microsegundos, para el cursor (Date solo tiene milisegundos). */
   cursorAt: string;
+  /** messageId; en 'ownership', el transferId. */
   messageId: string;
-  /** Leído según el punto de lectura del canal o de la conversación. */
+  /**
+   * Leído según el punto de lectura del canal o de la conversación; en
+   * 'ownership', según ownershipTransferReadStates.
+   */
   read: boolean;
   serverId: string | null;
   channelId: string | null;
   authorId: string | null;
   conversationId: string | null;
   senderId: string | null;
+  /** Solo 'ownership'. */
+  kind: OwnershipTransferKind | null;
+  status: OwnershipTransferStatus | null;
+  actorId: string | null;
+  resolvedAt: Date | null;
 }
 
 export interface HistoryPage {
@@ -53,6 +71,8 @@ export interface HistoryPage {
   limit: number;
   /** Solo ítems posteriores a este en el orden (después de la página anterior). */
   after: HistoryCursor | null;
+  /** Qué ramas consultar. Default: mention y dm (sin 'ownership', el historial de siempre). */
+  types?: readonly HistoryItemType[];
 }
 
 export interface ReadStatesRepository {
@@ -84,6 +104,13 @@ export interface ReadStatesRepository {
    * participante.
    */
   listHistory(userId: string, page: HistoryPage): Promise<HistoryRow[]>;
+  /** Avisos de transferencia de propiedad sin leer (el punto de la campana). */
+  countUnreadOwnershipTransfers(userId: string): Promise<number>;
+  /**
+   * Marca leídos todos los avisos de transferencia del usuario (read_at = now()).
+   * Devuelve los que siguen sin leer (0, salvo uno que entre en el medio).
+   */
+  ackOwnershipTransfers(userId: string): Promise<number>;
 }
 
 const requireRow = <T>(row: T | undefined): T => {
@@ -190,6 +217,69 @@ const afterCursor = (
 
 const mn = { createdAt: Prisma.raw('mn.created_at'), messageId: Prisma.raw('mn.message_id') };
 const dm = { createdAt: Prisma.raw('i.created_at'), messageId: Prisma.raw('i.message_id') };
+const ot = { createdAt: Prisma.raw('o.created_at'), messageId: Prisma.raw('o.transfer_id') };
+
+/** Columnas de 'ownership' en las ramas que no las tienen. */
+const NO_OWNERSHIP = Prisma.sql`
+  NULL::text AS kind, NULL::text AS status, NULL::uuid AS actor_id,
+  NULL::timestamptz AS resolved_at
+`;
+
+/** Las ramas del historial, cada una con su índice y su propio LIMIT. */
+const historyBranches = (
+  userId: string,
+  { since, limit, after }: HistoryPage,
+  types: readonly HistoryItemType[],
+): Prisma.Sql[] => {
+  const branches: Prisma.Sql[] = [];
+  if (types.includes('mention')) {
+    branches.push(Prisma.sql`
+      SELECT
+        'mention'::text AS type, mn.created_at, mn.message_id, mn.created_at <= cp.read_point AS read,
+        cp.server_id, cp.channel_id, mn.author_id,
+        NULL::uuid AS conversation_id, NULL::uuid AS sender_id,
+        ${NO_OWNERSHIP}
+      FROM mentions mn
+      JOIN (${channelReadPoints(userId)}) cp ON cp.channel_id = mn.channel_id
+      WHERE mn.user_id = ${userId}::uuid
+        AND mn.created_at >= ${since}::timestamptz
+        ${afterCursor('mention', mn.createdAt, mn.messageId, after)}
+      ORDER BY mn.created_at DESC, mn.message_id DESC
+      LIMIT ${limit}
+    `);
+  }
+  if (types.includes('dm')) {
+    branches.push(Prisma.sql`
+      SELECT
+        'dm'::text AS type, i.created_at, i.message_id, i.created_at <= dp.read_point AS read,
+        NULL::uuid AS server_id, NULL::uuid AS channel_id, NULL::uuid AS author_id,
+        i.conversation_id, i.sender_id,
+        ${NO_OWNERSHIP}
+      FROM direct_inbox i
+      JOIN (${directReadPoints(userId)}) dp ON dp.conversation_id = i.conversation_id
+      WHERE i.recipient_id = ${userId}::uuid
+        AND i.created_at >= ${since}::timestamptz
+        ${afterCursor('dm', dm.createdAt, dm.messageId, after)}
+      ORDER BY i.created_at DESC, i.message_id DESC
+      LIMIT ${limit}
+    `);
+  }
+  if (types.includes('ownership')) {
+    branches.push(Prisma.sql`
+      SELECT
+        'ownership'::text AS type, o.created_at, o.transfer_id AS message_id, o.read,
+        o.server_id, NULL::uuid AS channel_id, NULL::uuid AS author_id,
+        NULL::uuid AS conversation_id, NULL::uuid AS sender_id,
+        o.kind, o.status, o.actor_id, o.resolved_at
+      FROM (${ownershipTransferReadStates(userId)}) o
+      WHERE o.created_at >= ${since}::timestamptz
+        ${afterCursor('ownership', ot.createdAt, ot.messageId, after)}
+      ORDER BY o.created_at DESC, o.transfer_id DESC
+      LIMIT ${limit}
+    `);
+  }
+  return branches;
+};
 
 export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesRepository => ({
   /** Ordenados por servidor y por actividad, del más reciente al más viejo. */
@@ -262,8 +352,10 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
    * merge. `read` usa el mismo punto de lectura que los no leídos
    * (channelReadPoints / directReadPoints): leído si created_at <= read_point.
    */
-  listHistory: (userId, { since, limit, after }) =>
-    db.$queryRaw<HistoryRow[]>`
+  listHistory: async (userId, page) => {
+    const branches = historyBranches(userId, page, page.types ?? HISTORY_DEFAULT_TYPES);
+    if (branches.length === 0) return [];
+    return db.$queryRaw<HistoryRow[]>`
       SELECT
         h.type,
         h.created_at AS "createdAt",
@@ -274,39 +366,32 @@ export const createReadStatesRepository = (db: ReadStatesDb): ReadStatesReposito
         h.channel_id::text AS "channelId",
         h.author_id::text AS "authorId",
         h.conversation_id::text AS "conversationId",
-        h.sender_id::text AS "senderId"
+        h.sender_id::text AS "senderId",
+        h.kind,
+        h.status,
+        h.actor_id::text AS "actorId",
+        h.resolved_at AS "resolvedAt"
       FROM (
-        (
-          SELECT
-            'mention'::text AS type, mn.created_at, mn.message_id, mn.created_at <= cp.read_point AS read,
-            cp.server_id, cp.channel_id, mn.author_id,
-            NULL::uuid AS conversation_id, NULL::uuid AS sender_id
-          FROM mentions mn
-          JOIN (${channelReadPoints(userId)}) cp ON cp.channel_id = mn.channel_id
-          WHERE mn.user_id = ${userId}::uuid
-            AND mn.created_at >= ${since}::timestamptz
-            ${afterCursor('mention', mn.createdAt, mn.messageId, after)}
-          ORDER BY mn.created_at DESC, mn.message_id DESC
-          LIMIT ${limit}
-        )
-        UNION ALL
-        (
-          SELECT
-            'dm'::text, i.created_at, i.message_id, i.created_at <= dp.read_point,
-            NULL::uuid, NULL::uuid, NULL::uuid,
-            i.conversation_id, i.sender_id
-          FROM direct_inbox i
-          JOIN (${directReadPoints(userId)}) dp ON dp.conversation_id = i.conversation_id
-          WHERE i.recipient_id = ${userId}::uuid
-            AND i.created_at >= ${since}::timestamptz
-            ${afterCursor('dm', dm.createdAt, dm.messageId, after)}
-          ORDER BY i.created_at DESC, i.message_id DESC
-          LIMIT ${limit}
-        )
+        ${Prisma.join(
+          branches.map((branch) => Prisma.sql`(${branch})`),
+          ' UNION ALL ',
+        )}
       ) h
       ORDER BY h.created_at DESC, h.type DESC, h.message_id DESC
-      LIMIT ${limit}
-    `,
+      LIMIT ${page.limit}
+    `;
+  },
+
+  countUnreadOwnershipTransfers: (userId) => countUnreadOwnershipTransfers(db, userId),
+
+  ackOwnershipTransfers: async (userId) => {
+    await db.$executeRaw`
+      UPDATE ownership_transfer_notifications
+      SET read_at = now()
+      WHERE user_id = ${userId}::uuid AND read_at IS NULL
+    `;
+    return countUnreadOwnershipTransfers(db, userId);
+  },
 });
 
 export interface UnreadServer {
@@ -371,14 +456,42 @@ export type HistoryItem =
       conversationId: string;
       messageId: string;
       senderId: string;
+    }
+  /** Solo con `types=ownership`. createdAt: pedida ('request') o resuelta (resultado). */
+  | {
+      id: string;
+      type: 'ownership';
+      kind: OwnershipTransferKind;
+      createdAt: string;
+      read: boolean;
+      serverId: string;
+      transferId: string;
+      /** 'request': el dueño que la pidió; resultado: el destinatario. */
+      actorId: string;
+      status: OwnershipTransferStatus;
+      resolvedAt: string | null;
     };
 
 /**
  * Fila de listHistory en la forma de GET /read-states/history. `id` es estable y
- * único entre tipos: un usuario recibe a lo sumo una mención y un DM por mensaje.
+ * único entre tipos: un usuario recibe a lo sumo una mención y un DM por mensaje,
+ * y un aviso por transferencia.
  */
 export const toHistoryItem = (row: HistoryRow): HistoryItem => {
   const common = { createdAt: row.createdAt.toISOString(), read: row.read };
+  if (row.type === 'ownership') {
+    return {
+      id: `ownership:${row.messageId}`,
+      type: 'ownership',
+      kind: row.kind ?? 'request',
+      ...common,
+      serverId: row.serverId ?? '',
+      transferId: row.messageId,
+      actorId: row.actorId ?? '',
+      status: row.status ?? 'PENDING',
+      resolvedAt: row.resolvedAt?.toISOString() ?? null,
+    };
+  }
   return row.type === 'mention'
     ? {
         id: `mention:${row.messageId}`,

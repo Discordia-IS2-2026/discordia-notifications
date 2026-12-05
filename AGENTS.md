@@ -75,6 +75,12 @@ docs/adr/, docs/contracts/ ADRs y contratos de eventos/API de este servicio
   cursor keyset con microsegundos (`history-query.dto.ts`); cada rama usa su índice
   `(…, created_at DESC, message_id DESC)`. Ventana `NOTIFICATION_HISTORY_DAYS`. Nunca
   contenido.
+- Transferencias de propiedad (`ownership_transfer_notifications`): sin
+  `NotificationGate` (solo `push_enabled`) y sin sumar al contador de menciones. "Leído"
+  se define solo en `ownershipTransferReadStates`
+  (`src/read-states/ownership-transfers.ts`); en el historial entran solo con
+  `types=…,ownership` (opt-in), como tercera rama con el mismo keyset (`transfer_id` en
+  el lugar de `message_id`).
 - Menciones: no tienen estado de lectura propio. Una mención está leída cuando el punto
   de lectura del canal alcanza su `created_at` (`mentionCount` en `GET /read-states` y
   en `read_state.updated`). Solo se insertan en canales vivos (`isLiveChannel`, la misma

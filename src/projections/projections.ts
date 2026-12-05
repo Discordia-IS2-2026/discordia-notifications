@@ -31,7 +31,7 @@ export type Tx = Prisma.TransactionClient;
  * esto, un membership.added concurrente con server.deleted podría insertar una
  * membresía abierta que el UPDATE de server.deleted no llega a ver.
  */
-const lockServer = async (tx: Tx, serverId: string): Promise<void> => {
+export const lockServer = async (tx: Tx, serverId: string): Promise<void> => {
   await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${serverId}::text, 0))`;
 };
 

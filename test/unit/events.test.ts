@@ -85,6 +85,39 @@ const validServersEvents = {
     reviewerIds: [userId],
     resolvedAt: '2026-10-31T13:00:00.000Z',
   },
+  'ownership.transfer.requested': {
+    transferId: randomUUID(),
+    serverId,
+    fromOwnerId: userId,
+    toUserId: randomUUID(),
+    requestedAt: '2026-12-05T12:00:00.000Z',
+  },
+  'ownership.transfer.rejected': {
+    transferId: randomUUID(),
+    serverId,
+    fromOwnerId: userId,
+    toUserId: randomUUID(),
+    requestedAt: '2026-12-05T12:00:00.000Z',
+    resolvedAt: '2026-12-05T12:05:00.000Z',
+  },
+  'ownership.transfer.cancelled': {
+    transferId: randomUUID(),
+    serverId,
+    fromOwnerId: userId,
+    toUserId: randomUUID(),
+    requestedAt: '2026-12-05T12:00:00.000Z',
+    resolvedAt: '2026-12-05T12:05:00.000Z',
+    reason: 'RECIPIENT_LEFT',
+  },
+  // Mismo payload que ya publicaba servers, más requestedAt (nuevo).
+  'ownership.transferred': {
+    transferId: randomUUID(),
+    serverId,
+    previousOwnerId: userId,
+    newOwnerId: randomUUID(),
+    transferredAt: '2026-12-05T12:05:00.000Z',
+    requestedAt: '2026-12-05T12:00:00.000Z',
+  },
 } as const;
 
 for (const [type, payload] of Object.entries(validServersEvents)) {

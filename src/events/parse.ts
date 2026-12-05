@@ -12,6 +12,10 @@ import {
   membershipRevokedSchema,
   messageCreatedSchema,
   messageDeletedSchema,
+  ownershipTransferCancelledSchema,
+  ownershipTransferRejectedSchema,
+  ownershipTransferRequestedSchema,
+  ownershipTransferredSchema,
   reportCreatedSchema,
   reportResolvedSchema,
   memberTimeoutUpdatedSchema,
@@ -88,6 +92,10 @@ export const parseServersEvent: EventParser<ServersEvent> = createParser<Servers
   'report.resolved': reportResolvedSchema,
   'member.timeout.updated': memberTimeoutUpdatedSchema,
   'member.timeout.expired': memberTimeoutExpiredSchema,
+  'ownership.transfer.requested': ownershipTransferRequestedSchema,
+  'ownership.transfer.rejected': ownershipTransferRejectedSchema,
+  'ownership.transfer.cancelled': ownershipTransferCancelledSchema,
+  'ownership.transferred': ownershipTransferredSchema,
 });
 
 export const parseMessagingEvent: EventParser<MessagingEvent> = createParser<MessagingEvent>({

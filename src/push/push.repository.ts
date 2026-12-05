@@ -1,4 +1,9 @@
 import type { PrismaClient } from '../generated/prisma/client.js';
+import {
+  countPendingOwnershipRequests,
+  ownershipTransferReadStates,
+} from '../read-states/ownership-transfers.js';
+import type { OwnershipTransferKind } from '../read-states/ownership-transfers.js';
 import { unreadChannels } from '../read-states/read-states.repository.js';
 import { unreadDirects } from '../read-states/unread-directs.js';
 import type { UnreadDirectRow } from '../read-states/unread-directs.js';
@@ -59,6 +64,17 @@ export interface PushRepository {
   unreadDirectMessages(userId: string, conversationId: string): Promise<number>;
   /** Si el canal sigue sin leer para el usuario (push de 'message', nivel 'all'). */
   channelUnread(userId: string, channelId: string): Promise<boolean>;
+  /**
+   * Push de una transferencia de propiedad: 0 si ya no hay nada que avisar (la
+   * solicitud ya no está pendiente, el resultado ya se leyó o el servidor está
+   * borrado o suspendido). Si no, 'request': solicitudes entrantes pendientes;
+   * 'accepted' | 'rejected': 1.
+   */
+  ownershipTransferCount(
+    userId: string,
+    transferId: string,
+    kind: OwnershipTransferKind,
+  ): Promise<number>;
 }
 
 // Recorte del User-Agent guardado: solo sirve para que el usuario reconozca el dispositivo.
@@ -178,6 +194,19 @@ export const createPushRepository = (db: PushDb): PushRepository => ({
       SELECT u."channelId" FROM (${unreadChannels(userId, channelId)}) u
     `;
     return rows.length > 0;
+  },
+
+  ownershipTransferCount: async (userId, transferId, kind) => {
+    const [row] = await db.$queryRaw<Array<{ kind: string; status: string; read: boolean }>>`
+      SELECT o.kind, o.status, o.read
+      FROM (${ownershipTransferReadStates(userId)}) o
+      WHERE o.transfer_id = ${transferId}::uuid
+    `;
+    if (!row || row.kind !== kind) return 0;
+    if (kind === 'request') {
+      return row.status === 'PENDING' ? countPendingOwnershipRequests(db, userId) : 0;
+    }
+    return row.read ? 0 : 1;
   },
 
   unreadDirectMessages: async (userId, conversationId) => {

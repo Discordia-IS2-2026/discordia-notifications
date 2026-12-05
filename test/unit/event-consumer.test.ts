@@ -334,6 +334,10 @@ test('servers and messaging consumers bind their own queues to the expected rout
       'report.resolved',
       'member.timeout.updated',
       'member.timeout.expired',
+      'ownership.transfer.requested',
+      'ownership.transfer.rejected',
+      'ownership.transfer.cancelled',
+      'ownership.transferred',
     ],
   );
   // Solo dm.created de los DMs: dm.updated, dm.deleted y dm.reaction.* traen content.

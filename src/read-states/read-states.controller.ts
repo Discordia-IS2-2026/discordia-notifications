@@ -56,12 +56,13 @@ export class ReadStatesController {
 
   /**
    * Centro de notificaciones: menciones y DMs recibidos en los últimos N días,
-   * del más nuevo al más viejo, paginados por cursor. Sin contenido.
+   * del más nuevo al más viejo, paginados por cursor. Sin contenido. Los avisos
+   * de transferencia de propiedad, solo si se piden (`types=…,ownership`).
    */
   async history(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== 'GET') throw new MethodNotAllowedError(['GET']);
     const userId = getUserId(req.headers);
-    const { limit, cursor } = parseHistoryQuery(
+    const { limit, cursor, types } = parseHistoryQuery(
       new URL(req.url ?? '/', 'http://notifications').searchParams,
     );
     const now = (this.historyOptions.now ?? (() => new Date()))();
@@ -70,6 +71,7 @@ export class ReadStatesController {
       since: new Date(now.getTime() - this.historyOptions.days * DAY_MS),
       limit: limit + 1,
       after: cursor,
+      types,
     });
     const page = rows.slice(0, limit);
     const last = page.at(-1);
@@ -148,6 +150,27 @@ export class ReadStatesController {
       result.lastReadAt,
       result.unreadCount,
     );
+  }
+
+  /** Avisos de transferencia de propiedad sin leer: el punto de la campana. */
+  async ownershipTransfers(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== 'GET') throw new MethodNotAllowedError(['GET']);
+    const userId = getUserId(req.headers);
+    const unreadCount = await this.repository.countUnreadOwnershipTransfers(userId);
+    res.setHeader('Cache-Control', 'private, no-store');
+    sendJson(res, 200, { unreadCount });
+  }
+
+  /**
+   * Marca leídos todos los avisos de transferencia (al abrir la campana). Las
+   * solicitudes pendientes siguen pendientes: solo deja de mostrarse el punto.
+   */
+  async ackOwnershipTransfers(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== 'POST') throw new MethodNotAllowedError(['POST']);
+    const userId = getUserId(req.headers);
+    const unreadCount = await this.repository.ackOwnershipTransfers(userId);
+    sendNoContent(res);
+    this.realtime.publish([{ type: 'ownership_transfer.read', userId, unreadCount }]);
   }
 
   async ackAll(req: IncomingMessage, res: ServerResponse): Promise<void> {

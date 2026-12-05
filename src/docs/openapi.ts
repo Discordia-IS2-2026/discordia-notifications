@@ -137,7 +137,8 @@ export const openapi = {
       get: {
         tags: ['Read states'],
         operationId: 'listNotificationHistory',
-        summary: 'Centro de notificaciones: menciones y DMs recibidos en los últimos días',
+        summary:
+          'Centro de notificaciones: menciones y DMs recibidos en los últimos días (y avisos de transferencia, si se piden)',
         description:
           'Menciones al usuario y DMs que recibió en los últimos NOTIFICATION_HISTORY_DAYS días (30 por defecto), del más nuevo al más viejo (createdAt, luego type y messageId, siempre descendentes: un empate se resuelve igual en cada página). Solo menciones de canales vivos de servidores con membresía activa y DMs de conversaciones de las que es participante. `read` usa el mismo punto de lectura que los no leídos (ack del canal o de la conversación, ack-all y fecha de ingreso al servidor). Nunca trae contenido de mensajes. Paginado por cursor: `nextCursor` es null en la última página.',
         security: [{ UserId: [] }],
@@ -155,6 +156,14 @@ export const openapi = {
             description: '`nextCursor` de la página anterior (opaco).',
             schema: { type: 'string', pattern: '^[A-Za-z0-9_-]+$' },
           },
+          {
+            name: 'types',
+            in: 'query',
+            required: false,
+            description:
+              'Tipos de ítem, separados por comas y sin repetir: `mention`, `dm` y `ownership`. Sin él: `mention,dm` (el historial de siempre). Los avisos de transferencia de propiedad (`ownership`) solo vienen si se piden, p. ej. `types=mention,dm,ownership`. Mandar el mismo valor en todas las páginas.',
+            schema: { type: 'string', example: 'mention,dm,ownership' },
+          },
         ],
         responses: {
           '200': {
@@ -166,9 +175,53 @@ export const openapi = {
               },
             },
           },
-          '400': errorResponse('limit fuera de 1..50 o cursor inválido'),
+          '400': errorResponse('limit fuera de 1..50, cursor inválido o types inválido'),
           '401': errorResponse('x-user-id ausente o inválido'),
           '405': methodNotAllowed('GET'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/read-states/ownership-transfers': {
+      get: {
+        tags: ['Read states'],
+        operationId: 'getOwnershipTransferReadState',
+        summary: 'Avisos de transferencia de propiedad sin leer (punto de la campana)',
+        description:
+          'Cuenta los avisos de transferencia de propiedad sin leer: solicitudes al usuario que siguen pendientes y resultados (aceptada o rechazada) de las que él pidió. Un aviso está leído si se marcó con `POST /read-states/ownership-transfers/ack`, si es anterior al último ack-all o si es una solicitud ya resuelta. No cuenta servidores borrados ni suspendidos. No suma al contador de menciones. Para la corona (solicitudes pendientes) la fuente es `GET /ownership-transfers/me` de servers.',
+        security: [{ UserId: [] }],
+        responses: {
+          '200': {
+            description: 'Cantidad de avisos sin leer',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['unreadCount'],
+                  properties: { unreadCount: { type: 'integer', minimum: 0 } },
+                },
+              },
+            },
+          },
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('GET'),
+          '500': errorResponse('Error interno'),
+        },
+      },
+    },
+    '/read-states/ownership-transfers/ack': {
+      post: {
+        tags: ['Read states'],
+        operationId: 'ackOwnershipTransfers',
+        summary: 'Marcar leídos los avisos de transferencia de propiedad',
+        description:
+          'Marca leídos todos los avisos de transferencia del usuario hasta ahora (al abrir la campana). No cambia el estado de ninguna transferencia: una solicitud pendiente sigue pendiente. No requiere cuerpo. Después del 204 emite `ownership_transfer.read_state` `{ unreadCount }` a los sockets del usuario.',
+        security: [{ UserId: [] }],
+        responses: {
+          '204': { description: 'Avisos marcados como leídos' },
+          '401': errorResponse('x-user-id ausente o inválido'),
+          '405': methodNotAllowed('POST'),
           '500': errorResponse('Error interno'),
         },
       },
@@ -673,6 +726,7 @@ export const openapi = {
               oneOf: [
                 { $ref: '#/components/schemas/MentionHistoryItem' },
                 { $ref: '#/components/schemas/DirectHistoryItem' },
+                { $ref: '#/components/schemas/OwnershipTransferHistoryItem' },
               ],
               discriminator: { propertyName: 'type' },
             },
@@ -720,6 +774,48 @@ export const openapi = {
           conversationId: { type: 'string', format: 'uuid' },
           messageId: { type: 'string', format: 'uuid', description: 'timeuuid del mensaje' },
           senderId: { type: 'string', format: 'uuid' },
+        },
+      },
+      OwnershipTransferHistoryItem: {
+        type: 'object',
+        additionalProperties: false,
+        description: 'Solo con `types` que incluya `ownership`.',
+        required: [
+          'id',
+          'type',
+          'kind',
+          'createdAt',
+          'read',
+          'serverId',
+          'transferId',
+          'actorId',
+          'status',
+          'resolvedAt',
+        ],
+        properties: {
+          id: { type: 'string', example: 'ownership:7a1c2c1e-6b1f-4c47-9d0c-1f2b3c4d5e6f' },
+          type: { type: 'string', enum: ['ownership'] },
+          kind: {
+            type: 'string',
+            enum: ['request', 'accepted', 'rejected'],
+            description:
+              '`request`: le pidieron al usuario que acepte la propiedad. `accepted` / `rejected`: el resultado de una que él pidió.',
+          },
+          createdAt: {
+            type: 'string',
+            format: 'date-time',
+            description: 'Cuándo se pidió (`request`) o se resolvió (resultados).',
+          },
+          read: { type: 'boolean' },
+          serverId: { type: 'string', format: 'uuid' },
+          transferId: { type: 'string', format: 'uuid' },
+          actorId: {
+            type: 'string',
+            format: 'uuid',
+            description: '`request`: el dueño que la pidió. Resultados: el destinatario.',
+          },
+          status: { type: 'string', enum: ['PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED'] },
+          resolvedAt: { type: 'string', format: 'date-time', nullable: true },
         },
       },
       UnreadServer: {
