@@ -43,6 +43,8 @@ Errores de handshake (`connect_error`, `error.message`):
     los sockets salen de esa room.
   - `server.suspended` / `server.reactivated`: los sockets **siguen** en la room.
   - `server.updated`: se emite `server.updated` a `server:{serverId}`; no mueve rooms.
+  - `member.timeout.*`: se emite `member.timeout.changed` a `server:{serverId}` y
+    `user:{userId}`; no mueve rooms.
 - **Varias instancias:** las rooms y los emits pasan por el redis-adapter (key
   `discordia-notifications`), así que alcanzan a los sockets de todas las instancias.
 
@@ -58,7 +60,11 @@ veces tiene que dar el mismo resultado.
 
 ### `channel.activity`
 
-- **Room:** `server:{serverId}`.
+- **Room:** `user:{userId}` de cada miembro activo del servidor que **puede ver el canal**
+  (H-06): notifications le pregunta a servers (`POST /internal/channels/{id}/visibility`,
+  con caché de 45 s) después del commit. Un hilo se ve si se ve su canal padre. Si servers
+  no responde, no se emite (fail-closed): lo recuperan con `GET /read-states`. Sin
+  visibilidad configurada (tests), sigue yendo a `server:{serverId}`. El payload no cambia.
 - **Cuándo:** después del commit de un `message.created` que **avanzó** el último
   mensaje del canal.
 - **Cuándo no se emite:**
@@ -97,10 +103,12 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
   nunca contenido.
 - **`notify`** ([ADR 0005](../adr/ADR-0005-notification-settings.md)): si se muestra como
   notificación destacada (toast, banner). Es `false` si el canal o el servidor están
-  silenciados, si el nivel efectivo es `none`, si el usuario no puede ver el canal
-  (`VIEW_CHANNEL`) o si no se pudo saber (servers caído, fail-closed). El evento se emite
-  **igual**: alimenta el contador de menciones. El cliente no muestra el aviso con
-  `notify: false`. Un cliente viejo que no conoce el campo lo trata como `true`.
+  silenciados o si el nivel efectivo es `none`. El evento se emite **igual**: alimenta el
+  contador de menciones. El cliente no muestra el aviso con `notify: false`. Un cliente
+  viejo que no conoce el campo lo trata como `true`.
+- **A quien no puede ver el canal (`VIEW_CHANNEL`) no se le emite** (H-06), ni tampoco si
+  no se pudo saber (servers caído, fail-closed; el contador se recupera con
+  `GET /read-states`). A quien no ve el canal tampoco se le guarda la mención.
 
 ```json
 {
@@ -164,7 +172,9 @@ debería marcarle el canal como no leído si `authorId` es el usuario actual.
 - **Room:** `user:{userId}`. Le llega a **todos** los sockets del usuario, incluido el
   de la pestaña que hizo el ack. Sirve para sincronizar pestañas y dispositivos.
 - **Cuándo:** después de un `POST /read-states/:channelId/ack` o un
-  `POST /read-states/ack-all` que respondió 204.
+  `POST /read-states/ack-all` que respondió 204, y después de un `message.deleted` a cada
+  mencionado que tenía esa mención sin leer (con el mismo payload que tras un ack de
+  canal: su punto de lectura efectivo, sin cambios, y el `mentionCount` que le queda).
 - **Valor:** siempre el **efectivo guardado**. Como el señalador nunca retrocede, un
   ack con un mensaje más viejo emite el valor que ya estaba.
 
@@ -304,6 +314,93 @@ una conversación como canal.
 ```json
 { "serverId": "uuid", "reportId": "uuid", "targetType": "MESSAGE", "createdAt": "2026-10-31T12:00:00.000Z" }
 { "serverId": "uuid", "reportId": "uuid", "status": "DISMISSED", "resolvedBy": "uuid", "resolvedAt": "2026-10-31T13:00:00.000Z" }
+```
+
+### `member.timeout.changed`
+
+- **Rooms:** `server:{serverId}` y `user:{userId}` (el afectado), en una sola emisión.
+  Socket.IO entrega una vez por socket aunque esté en las dos.
+  - `server:{serverId}` llega a los moderadores (y al resto de los miembros
+    conectados), para que actualicen la marca de la lista de miembros.
+  - `user:{userId}` cubre al afectado aunque su socket no esté en la room del
+    servidor: puede estar en la ventana del handshake, o haberse ido del servidor
+    (el aislamiento sobrevive a irse).
+- **Cuándo:** después del commit de un `member.timeout.updated` (aislar, reemplazar o
+  levantar) o de un `member.timeout.expired` (vencimiento) de discordia-servers. No se
+  reemite si el `eventId` ya estaba procesado.
+- **Uso:** es solo un aviso. No trae `until` ni dice si quedó aislado o no, porque
+  `expired` puede llegar viejo. El cliente vuelve a pedir el estado:
+  - el afectado recarga `GET /servers/{serverId}/channels` (`effectivePermissions`
+    sin `SEND_MESSAGES` = aislado) y su fila de `GET /servers/{serverId}/members`
+    (`timedOutUntil`);
+  - los moderadores recargan `GET /servers/{serverId}/members` (`timedOutUntil` de
+    `userId`).
+  - Si el socket estaba caído, el próximo GET ya trae el estado vigente.
+
+```json
+{ "serverId": "uuid", "userId": "uuid" }
+```
+
+### `friend.updated`
+
+- **Room:** `user:{id}` de cada uno de los dos usuarios, con una emisión por usuario.
+- **Cuándo:** después de procesar un `friend.request.created`, `friend.request.accepted` o
+  `friend.removed` de discordia-users (US Amigos). No se reemite si el `eventId` ya estaba
+  procesado.
+- **`kind`**, desde el punto de vista de quien lo recibe:
+  - `request_received`: `userId` me mandó una solicitud (el cliente muestra el aviso y
+    suma el contador de pendientes).
+  - `request_sent`: le mandé una a `userId` desde otra pestaña o dispositivo.
+  - `request_accepted`: `userId` y yo pasamos a ser amigos.
+  - `removed`: ya no hay relación con `userId`. No dice si fue un rechazo, una
+    cancelación o una eliminación.
+- **Uso:** es un aviso. El cliente vuelve a pedir `GET /users/me/friends` (los eventos
+  pueden llegar fuera de orden) y resuelve el nombre de `userId` con la API de users.
+
+```json
+{ "kind": "request_received", "userId": "uuid", "at": "ISO" }
+```
+
+### `ownership_transfer.updated`
+
+- **Room:** `user:{id}` de cada uno de los dos usuarios de la transferencia (el
+  destinatario y el dueño), una emisión por usuario.
+- **Cuándo:** después de procesar un `ownership.transfer.requested`,
+  `ownership.transfer.rejected`, `ownership.transfer.cancelled` u
+  `ownership.transferred` que cambió algo, y por cada solicitud pendiente que cancela un
+  `server.deleted`. No se reemite si el `eventId` ya estaba procesado ni si el evento
+  llegó tarde (0 filas).
+- **`status`:** el estado de la transferencia: `PENDING` (pedida), `ACCEPTED`,
+  `REJECTED` o `CANCELLED`.
+- **`reason`:** solo con `CANCELLED`: `OWNER`, `RECIPIENT_LEFT`, `RECIPIENT_KICKED`,
+  `RECIPIENT_BANNED` (de servers) o `SERVER_DELETED`; `null` en los demás.
+- **`unreadCount`:** avisos de transferencia sin leer de quien lo recibe, después del
+  cambio (el punto de la campana, igual que `GET /read-states/ownership-transfers`). No
+  es el contador de menciones.
+- **Uso:** es un aviso de sincronización, no una notificación: no se muestra como toast.
+  El cliente vuelve a pedir la lista a servers (`GET /ownership-transfers/me`) para la
+  corona y fija el punto de la campana con `unreadCount`.
+
+```json
+{
+  "transferId": "uuid",
+  "serverId": "uuid",
+  "status": "CANCELLED",
+  "reason": "RECIPIENT_LEFT",
+  "unreadCount": 0
+}
+```
+
+### `ownership_transfer.read_state`
+
+- **Room:** `user:{id}`.
+- **Cuándo:** después de `POST /read-states/ownership-transfers/ack`, para las otras
+  pestañas y dispositivos del usuario.
+- `POST /read-states/ack-all` no lo emite: su `read_state.updated` con `readAllAt`
+  también deja en 0 los avisos de transferencia.
+
+```json
+{ "unreadCount": 0 }
 ```
 
 ## Garantías

@@ -87,6 +87,7 @@ services:
       RABBITMQ_MESSAGING_EXCHANGE: discordia.messaging
       RABBITMQ_SERVERS_EXCHANGE: discordia.servers
       RABBITMQ_VOICE_EXCHANGE: discordia.voice
+      RABBITMQ_USERS_EXCHANGE: discordia.users
       REDIS_URL: redis://redis:6379
       SERVERS_SERVICE_URL: ${SERVERS_SERVICE_URL_DOCKER:-http://host.docker.internal:4020}
       INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-}

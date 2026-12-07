@@ -7,18 +7,25 @@ cliente en el evento `push` (`event.data.json()`). Decisiones en
 
 ## Cuándo se manda
 
-| Origen                           | A quién                                                      | Tipo      |
-| -------------------------------- | ------------------------------------------------------------ | --------- |
-| `message.created` con `mentions` | Cada usuario con una fila nueva en `mentions` (no el autor)  | `mention` |
-| `message.created` (nivel `all`)  | Cada miembro con nivel efectivo `all` que no esté mencionado | `message` |
-| `dm.created`                     | El destinatario, si se guardó su fila en `direct_inbox`      | `dm`      |
-| `call.incoming` (voice)          | El destinatario de la llamada, mientras sigue sonando        | `call`    |
+| Origen                           | A quién                                                      | Tipo                                    |
+| -------------------------------- | ------------------------------------------------------------ | --------------------------------------- |
+| `message.created` con `mentions` | Cada usuario con una fila nueva en `mentions` (no el autor)  | `mention`                               |
+| `message.created` (nivel `all`)  | Cada miembro con nivel efectivo `all` que no esté mencionado | `message`                               |
+| `dm.created`                     | El destinatario, si se guardó su fila en `direct_inbox`      | `dm`                                    |
+| `call.incoming` (voice)          | El destinatario de la llamada, mientras sigue sonando        | `call`                                  |
+| `ownership.transfer.requested`   | El destinatario, si la solicitud se guardó nueva             | `ownership_transfer` (`kind: request`)  |
+| `ownership.transferred`          | El dueño, si es la resolución que valió (y de menos de 24 h) | `ownership_transfer` (`kind: accepted`) |
+| `ownership.transfer.rejected`    | El dueño, si es la resolución que valió                      | `ownership_transfer` (`kind: rejected`) |
 
 - **Mensajes de canal (`mention` y `message`):** solo si el nivel efectivo del usuario lo
   permite (silenciado o `none`: nada; `mentions`: solo menciones; `all`: todo) y si puede
   ver el canal según discordia-servers (si no se sabe, no se manda: fail-closed). Ver
   [ADR 0005](../adr/ADR-0005-notification-settings.md). Los DMs no tienen preferencias por
   conversación: solo `push_enabled`.
+- **Transferencias de propiedad (`ownership_transfer`):** no pasan por las preferencias
+  (ni silenciado ni niveles): solo `push_enabled`. Una cancelación (del dueño, porque el
+  destinatario se fue, lo expulsaron o lo vetaron, o porque se borró el servidor) no
+  manda push a nadie.
 
 - Después del commit y solo si el evento se aplicó: un duplicado, un DM repetido o una
   mención en un canal borrado no mandan nada.
@@ -117,6 +124,55 @@ ids son UUID en minúsculas tal como llegaron en el evento.
   conversación `conversationId`.
 - Respeta `push_enabled`. Voice ya verificó que no haya bloqueo entre las dos personas.
 - Si la llamada se corta antes de que el aviso se vea, el cliente puede cerrarla por `tag`.
+
+### `ownership_transfer`
+
+Solicitud nueva, al destinatario:
+
+```json
+{
+  "type": "ownership_transfer",
+  "kind": "request",
+  "title": "Transferencia de propiedad",
+  "body": "Te pidieron que aceptes la propiedad de un servidor",
+  "tag": "ownership:requests",
+  "url": "/servers/<serverId>?ownershipTransfers=open",
+  "serverId": "uuid",
+  "transferId": "uuid",
+  "pendingCount": 1
+}
+```
+
+- `pendingCount`: solicitudes **entrantes** pendientes del usuario al momento del envío,
+  sin las de servidores suspendidos o borrados. Con `pendingCount > 1`, `body` es
+  `"Tenés N solicitudes de transferencia pendientes"`. Si esta solicitud ya no está
+  pendiente cuando sale el push (o su servidor está suspendido), no se manda.
+- `tag` fijo: una solicitud nueva reemplaza la notificación anterior (el total va en
+  `body`).
+
+Resultado, al dueño:
+
+```json
+{
+  "type": "ownership_transfer",
+  "kind": "accepted",
+  "title": "Transferencia aceptada",
+  "body": "Aceptaron la transferencia de propiedad de tu servidor",
+  "tag": "ownership:<transferId>",
+  "url": "/servers/<serverId>",
+  "serverId": "uuid",
+  "transferId": "uuid",
+  "pendingCount": null
+}
+```
+
+- `kind: "rejected"`: `"Transferencia rechazada"` /
+  `"Rechazaron la transferencia de propiedad de tu servidor"`.
+- No se manda si el aviso ya está leído (`POST /read-states/ownership-transfers/ack` o
+  ack-all) o el servidor está suspendido o borrado.
+- Sin nombres de usuarios ni del servidor. El `data` de Expo es
+  `{ "type": "ownership_transfer", "kind", "serverId", "transferId" }`: la app abre la
+  lista de transferencias (`request`) o el servidor (resultados).
 
 ### Campos comunes
 

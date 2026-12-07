@@ -25,7 +25,12 @@ export interface PushNotifier {
 export interface PushNotifierOptions {
   repository: Pick<
     PushRepository,
-    'listTargets' | 'deleteTarget' | 'unreadMentions' | 'unreadDirectMessages' | 'channelUnread'
+    | 'listTargets'
+    | 'deleteTarget'
+    | 'unreadMentions'
+    | 'unreadDirectMessages'
+    | 'channelUnread'
+    | 'ownershipTransferCount'
   >;
   /** Web Push. null si falta VAPID: los navegadores no reciben nada, los dispositivos sí. */
   sender: PushSender | null;
@@ -161,7 +166,13 @@ export const createPushNotifier = ({
           ? await repository.unreadMentions(effect.userId, effect.channelId)
           : effect.type === 'message'
             ? Number(await repository.channelUnread(effect.userId, effect.channelId))
-            : await repository.unreadDirectMessages(effect.userId, effect.conversationId);
+            : effect.type === 'ownership_transfer'
+              ? await repository.ownershipTransferCount(
+                  effect.userId,
+                  effect.transferId,
+                  effect.kind,
+                )
+              : await repository.unreadDirectMessages(effect.userId, effect.conversationId);
     if (count === 0) {
       logger.debug({ type: effect.type, userId: effect.userId }, 'push skipped: already read');
       return;

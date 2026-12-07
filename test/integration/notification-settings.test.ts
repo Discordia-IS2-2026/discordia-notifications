@@ -133,6 +133,7 @@ test('notification settings against PostgreSQL', async (t) => {
     channelId: string,
     authorId: string,
     mentions: string[] = [],
+    parentChannelId?: string,
   ) => {
     minute += 1;
     const event: MessageCreatedEvent = {
@@ -144,6 +145,7 @@ test('notification settings against PostgreSQL', async (t) => {
       createdAt: at(minute),
       mentions,
       serverId,
+      ...(parentChannelId ? { parentChannelId } : {}),
     };
     created.events.push(event.eventId);
     published.length = 0;
@@ -409,6 +411,109 @@ test('notification settings against PostgreSQL', async (t) => {
   );
 
   await t.test(
+    'H-07: a thread without its own setting uses its parent channel; the server mute stays absolute',
+    async () => {
+      const { serverId, channelId: parent, users } = await community(6);
+      const [author, parentMuted, parentAll, threadOwn, defaulted, serverMuted] = users as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+      ];
+      const thread = track('channels');
+      const channelSetting = (
+        channel: string,
+        userId: string,
+        level: string | null,
+        muted = false,
+      ) =>
+        request('PUT', `/notification-settings/channels/${channel}`, userId, {
+          serverId,
+          level,
+          muted,
+        });
+      await channelSetting(parent, parentMuted, null, true);
+      await channelSetting(parent, parentAll, 'all');
+      await channelSetting(parent, threadOwn, null, true);
+      await channelSetting(thread, threadOwn, 'all');
+      await request('PUT', `/notification-settings/servers/${serverId}`, serverMuted, {
+        level: null,
+        muted: true,
+      });
+
+      const mentioned = [parentMuted, defaulted, serverMuted];
+      const event = await send(serverId, thread, author, mentioned, parent);
+      // Padre silenciado: la mención no notifica, pero cuenta como no leída (del hilo).
+      assert.deepEqual(kindsFor(parentMuted), ['mention:false']);
+      assert.deepEqual(pushedTo(parentMuted), []);
+      assert.equal(
+        await prisma.mention.count({ where: { userId: parentMuted, messageId: event.messageId } }),
+        1,
+      );
+      const unread = (await (
+        await fetch(`${base}/read-states`, { headers: { 'x-user-id': parentMuted } })
+      ).json()) as {
+        servers: Array<{ channels: Array<{ channelId: string; mentionCount: number }> }>;
+      };
+      assert.equal(
+        unread.servers[0]?.channels.find((c) => c.channelId === thread)?.mentionCount,
+        1,
+      );
+      // Padre sin configurar: el default de hoy (solo menciones).
+      assert.deepEqual(kindsFor(defaulted), ['mention:true']);
+      // Padre sin configurar y servidor silenciado: nada.
+      assert.deepEqual(kindsFor(serverMuted), ['mention:false']);
+      assert.deepEqual(pushedTo(serverMuted), []);
+      // Padre en "todos": avisa aunque no lo mencionen. La del hilo gana a la del padre.
+      assert.deepEqual(kindsFor(parentAll), ['channel.notification']);
+      assert.deepEqual(kindsFor(threadOwn), ['channel.notification']);
+
+      // Sin mención: solo los que quedan en "todos".
+      await send(serverId, thread, author, [], parent);
+      assert.deepEqual(kindsFor(parentAll), ['channel.notification']);
+      assert.deepEqual(kindsFor(threadOwn), ['channel.notification']);
+      assert.deepEqual(kindsFor(defaulted), []);
+      assert.deepEqual(kindsFor(parentMuted), []);
+
+      // Un message.created sin parentChannelId se comporta como hoy: el padre no cuenta.
+      await send(serverId, thread, author, [parentMuted]);
+      assert.deepEqual(kindsFor(parentMuted), ['mention:true']);
+      assert.deepEqual(kindsFor(parentAll), []);
+      assert.deepEqual(kindsFor(threadOwn), ['channel.notification']);
+
+      // Fuera del hilo, el canal padre sigue igual que antes.
+      await send(serverId, parent, author, [parentMuted]);
+      assert.deepEqual(kindsFor(parentMuted), ['mention:false']);
+      assert.deepEqual(kindsFor(parentAll), ['channel.notification']);
+      assert.deepEqual(kindsFor(threadOwn), []);
+
+      // /effective con el padre usa la misma resolución; sin él, como hoy.
+      const effective = async (userId: string, query: string) =>
+        (await (
+          await request(
+            'GET',
+            `/notification-settings/effective?serverId=${serverId}&channelId=${thread}${query}`,
+            userId,
+          )
+        ).json()) as { level: string; muted: boolean; source: string };
+      assert.deepEqual(await effective(parentMuted, `&parentChannelId=${parent}`), {
+        serverId,
+        channelId: thread,
+        level: 'none',
+        muted: true,
+        source: 'channel',
+      });
+      assert.equal((await effective(parentMuted, '')).level, 'mentions');
+      assert.equal((await effective(parentAll, `&parentChannelId=${parent}`)).level, 'all');
+      assert.equal((await effective(threadOwn, `&parentChannelId=${parent}`)).level, 'all');
+      assert.equal((await effective(defaulted, `&parentChannelId=${parent}`)).source, 'default');
+      assert.equal((await effective(serverMuted, `&parentChannelId=${parent}`)).source, 'server');
+    },
+  );
+
+  await t.test(
     'visibility: who cannot see the channel is not notified; servers down is fail-closed',
     async () => {
       const { serverId, channelId, users } = await community(3);
@@ -421,7 +526,8 @@ test('notification settings against PostgreSQL', async (t) => {
       hiddenFrom.set(channelId, new Set([hidden]));
 
       await send(serverId, channelId, author, [hidden]);
-      assert.deepEqual(kindsFor(hidden), ['mention:false']);
+      // H-06: a quien no ve el canal no le llega nada, ni siquiera mention.received.
+      assert.deepEqual(kindsFor(hidden), []);
       assert.deepEqual(kindsFor(follower), ['channel.notification']);
 
       serversDown = true;

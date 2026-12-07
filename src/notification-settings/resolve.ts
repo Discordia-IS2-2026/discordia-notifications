@@ -42,6 +42,23 @@ export const resolveNotificationLevel = ({
   return { level: DEFAULT_NOTIFICATION_LEVEL, muted: false, source: 'default' };
 };
 
+/**
+ * Nivel efectivo en un canal, que puede ser un hilo. En un hilo, la preferencia del
+ * hilo si el usuario la configuró; si no, la de su canal padre. Después, la regla
+ * de siempre (servidor silenciado absoluto). Fuera de un hilo, parent no viene y
+ * es resolveNotificationLevel tal cual. La usan el procesador y /effective.
+ */
+export const resolveChannelNotificationLevel = ({
+  server,
+  channel,
+  parent,
+}: {
+  server?: ScopeSetting | null;
+  channel?: ScopeSetting | null;
+  parent?: ScopeSetting | null;
+}): EffectiveNotificationLevel =>
+  resolveNotificationLevel({ server, channel: channel ?? parent ?? null });
+
 /** Si un mensaje (mención o no) genera notificación destacada y push con ese nivel. */
 export const shouldNotify = (level: NotificationLevel, isMention: boolean): boolean =>
   level === 'all' || (level === 'mentions' && isMention);

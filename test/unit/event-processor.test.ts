@@ -11,6 +11,7 @@ import { notificationEffects } from '../../src/notification-settings/notificatio
 import type {
   DmCreatedEvent,
   MessageCreatedEvent,
+  MessageDeletedEvent,
   ServersEvent,
 } from '../../src/events/schemas.js';
 import type { ChannelRow, Tx } from '../../src/projections/projections.js';
@@ -989,4 +990,115 @@ test('a failing push never changes the outcome nor delays it', async () => {
     entries.map(([level, , message]) => [level, message]),
     [['warn', 'push delivery failed']],
   );
+});
+
+test('message.deleted removes the mentions and tells each user with it unread its new count', async () => {
+  const [channelId, serverId, ana, bruno] = [
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+    randomUUID(),
+  ];
+  const createdAt = new Date('2026-12-01T10:00:00.000Z');
+  const readPoint = new Date('2026-12-01T09:00:00.000Z');
+  const event: MessageDeletedEvent = {
+    eventId: randomUUID(),
+    type: 'message.deleted',
+    channelId,
+    messageId: '6c3a1b40-9e7a-11f0-8de9-0242ac120002',
+    serverId,
+  };
+  // Lápida, después: menciones borradas (ana y bruno) y, de ellas, las que estaban sin leer.
+  const fake = fakeTx(
+    [1],
+    [
+      [
+        { userId: ana, createdAt },
+        { userId: bruno, createdAt },
+      ],
+      [{ userId: ana, readPoint, mentionCount: 2 }],
+    ],
+  );
+
+  const result = await projectMessagingEvent(fake.tx, event);
+
+  assert.equal(result.changed, 3);
+  assert.deepEqual(result.effects, [
+    { type: 'channel.read_state', userId: ana, channelId, lastReadAt: readPoint, mentionCount: 2 },
+  ]);
+  assert.ok(fake.statements.some((sql) => /^INSERT INTO deleted_messages/.test(sql)));
+  assert.ok(fake.statements.some((sql) => /^DELETE FROM mentions WHERE message_id/.test(sql)));
+});
+
+test('message.deleted of a message without mentions only leaves the tombstone', async () => {
+  const fake = fakeTx([1], [[]]);
+  const result = await projectMessagingEvent(fake.tx, {
+    eventId: randomUUID(),
+    type: 'message.deleted',
+    channelId: randomUUID(),
+    messageId: '6c3a1b40-9e7a-11f0-8de9-0242ac120002',
+    serverId: randomUUID(),
+  });
+  assert.deepEqual(result, { changed: 1, effects: [] });
+});
+
+test('channel.activity goes through the gate (only to who can see the channel), the rest straight', async () => {
+  const fake = fakeTx([1, 1]);
+  const published: RealtimeEffect[] = [];
+  const activities: unknown[] = [];
+  const realtime = {
+    ...noopNotifier,
+    publish: (e: readonly RealtimeEffect[]) => published.push(...e),
+  };
+  const serverId = randomUUID();
+  const channelId = randomUUID();
+  const lastMessageAt = new Date('2026-12-01T10:00:00.000Z');
+  const process = createEventProcessor(
+    fakeDb(fake),
+    async () => ({
+      changed: 1,
+      effects: [
+        {
+          type: 'channel.activity',
+          serverId,
+          channelId,
+          lastMessageId: 'm',
+          lastMessageAt,
+          authorId: 'a',
+        },
+        { type: 'membership.joined', userId: 'u', serverId },
+      ],
+    }),
+    realtime,
+    undefined,
+    {
+      publish: () => undefined,
+      publishActivity: (activity) => activities.push(activity),
+      drain: async () => undefined,
+    },
+  );
+
+  assert.equal(await process({ eventId: randomUUID() }), 'applied');
+  assert.deepEqual(activities, [
+    { serverId, channelId, lastMessageId: 'm', lastMessageAt, authorId: 'a' },
+  ]);
+  assert.deepEqual(published, [{ type: 'membership.joined', userId: 'u', serverId }]);
+});
+
+test('prepare runs before the transaction and the projection gets its result', async () => {
+  const fake = fakeTx([1]);
+  const seen: unknown[] = [];
+  const process = createEventProcessor(
+    fakeDb(fake),
+    async (_tx, event: { eventId: string; mentions: string[] }) => {
+      seen.push(event.mentions);
+      return { changed: 1, effects: [] };
+    },
+    undefined,
+    undefined,
+    undefined,
+    async (event) => ({ ...event, mentions: ['visible'] }),
+  );
+  await process({ eventId: randomUUID(), mentions: ['visible', 'hidden'] });
+  assert.deepEqual(seen, [['visible']]);
 });

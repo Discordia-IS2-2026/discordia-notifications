@@ -19,10 +19,14 @@ export interface Scope {
   serverId: string;
 }
 
-/** Lo configurado por un usuario para un canal: su fila de canal y la de su servidor. */
+/**
+ * Lo configurado por un usuario para un canal: su fila de canal, la de su servidor
+ * y, si el canal es un hilo, la de su canal padre.
+ */
 export interface ScopeSettings {
   server: ScopeSetting | null;
   channel: ScopeSetting | null;
+  parent: ScopeSetting | null;
 }
 
 /** Qué se sabe del canal en la proyección: null si nunca llegó un evento suyo. */
@@ -44,40 +48,67 @@ export interface NotificationSettingsRepository {
   /** Membresía abierta en un servidor no borrado ni suspendido (los mismos filtros que read-states). */
   isActiveMember(userId: string, serverId: string): Promise<boolean>;
   knownChannel(channelId: string): Promise<KnownChannel | null>;
-  /** Las filas del usuario para el servidor y, si se pasa, el canal. */
-  find(userId: string, serverId: string, channelId?: string): Promise<ScopeSettings>;
+  /** Las filas del usuario para el servidor y, si se pasan, el canal y su canal padre. */
+  find(
+    userId: string,
+    serverId: string,
+    channelId?: string,
+    parentChannelId?: string,
+  ): Promise<ScopeSettings>;
 }
 
 interface StoredRow {
   userId: string;
   scopeType: NotificationScope;
+  scopeId: string;
   level: NotificationLevel | null;
   muted: boolean;
 }
 
+const emptySettings = (): ScopeSettings => ({ server: null, channel: null, parent: null });
+
+/** A qué parte de ScopeSettings va una fila: la del padre solo si es la de ese id. */
+const slotOf = (
+  row: StoredRow,
+  channelId: string | undefined,
+  parentChannelId: string | undefined,
+): keyof ScopeSettings => {
+  if (row.scopeType === 'server') return 'server';
+  const scopeId = row.scopeId?.toLowerCase();
+  const parent = parentChannelId?.toLowerCase();
+  return parent && scopeId === parent && scopeId !== channelId?.toLowerCase()
+    ? 'parent'
+    : 'channel';
+};
+
 /**
  * Preferencias de los miembros activos de un servidor que afectan a un canal (las
- * de servidor y las de ese canal), en una sola consulta, agrupadas por usuario.
- * Solo están los usuarios con alguna configuración: el resto usa el default. La
- * usa la proyección de message.created dentro de su transacción.
+ * de servidor, las de ese canal y, si es un hilo, las de su canal padre), en una
+ * sola consulta, agrupadas por usuario. Solo están los usuarios con alguna
+ * configuración: el resto usa el default. La usa la proyección de message.created
+ * dentro de su transacción.
  */
 export const loadChannelSettings = async (
   db: Pick<PrismaClient, '$queryRaw'>,
   serverId: string,
   channelId: string,
+  parentChannelId?: string,
 ): Promise<Map<string, ScopeSettings>> => {
   const rows = await db.$queryRaw<StoredRow[]>`
-    SELECT s.user_id::text AS "userId", s.scope_type AS "scopeType", s.level, s.muted
+    SELECT s.user_id::text AS "userId", s.scope_type AS "scopeType", s.scope_id::text AS "scopeId",
+           s.level, s.muted
     FROM notification_settings s
     JOIN server_memberships m
       ON m.user_id = s.user_id AND m.server_id = s.server_id AND m.left_at IS NULL
     WHERE s.server_id = ${serverId}::uuid
-      AND (s.scope_type = 'server' OR (s.scope_type = 'channel' AND s.scope_id = ${channelId}::uuid))
+      AND (s.scope_type = 'server'
+           OR (s.scope_type = 'channel'
+               AND s.scope_id IN (${channelId}::uuid, ${parentChannelId ?? null}::uuid)))
   `;
   const settings = new Map<string, ScopeSettings>();
   for (const row of rows) {
-    const current = settings.get(row.userId) ?? { server: null, channel: null };
-    current[row.scopeType] = { level: row.level, muted: row.muted };
+    const current = settings.get(row.userId) ?? emptySettings();
+    current[slotOf(row, channelId, parentChannelId)] = { level: row.level, muted: row.muted };
     settings.set(row.userId, current);
   }
   return settings;
@@ -156,16 +187,20 @@ export const createNotificationSettingsRepository = (
     return row ?? null;
   },
 
-  find: async (userId, serverId, channelId) => {
+  find: async (userId, serverId, channelId, parentChannelId) => {
     const rows = await db.$queryRaw<StoredRow[]>`
-      SELECT user_id::text AS "userId", scope_type AS "scopeType", level, muted
+      SELECT user_id::text AS "userId", scope_type AS "scopeType", scope_id::text AS "scopeId",
+             level, muted
       FROM notification_settings
       WHERE user_id = ${userId}::uuid AND server_id = ${serverId}::uuid
         AND (scope_type = 'server'
-             OR (scope_type = 'channel' AND scope_id = ${channelId ?? null}::uuid))
+             OR (scope_type = 'channel'
+                 AND scope_id IN (${channelId ?? null}::uuid, ${parentChannelId ?? null}::uuid)))
     `;
-    const settings: ScopeSettings = { server: null, channel: null };
-    for (const row of rows) settings[row.scopeType] = { level: row.level, muted: row.muted };
+    const settings = emptySettings();
+    for (const row of rows) {
+      settings[slotOf(row, channelId, parentChannelId)] = { level: row.level, muted: row.muted };
+    }
     return settings;
   },
 });

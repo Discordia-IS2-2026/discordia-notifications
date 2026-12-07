@@ -85,6 +85,39 @@ const validServersEvents = {
     reviewerIds: [userId],
     resolvedAt: '2026-10-31T13:00:00.000Z',
   },
+  'ownership.transfer.requested': {
+    transferId: randomUUID(),
+    serverId,
+    fromOwnerId: userId,
+    toUserId: randomUUID(),
+    requestedAt: '2026-12-05T12:00:00.000Z',
+  },
+  'ownership.transfer.rejected': {
+    transferId: randomUUID(),
+    serverId,
+    fromOwnerId: userId,
+    toUserId: randomUUID(),
+    requestedAt: '2026-12-05T12:00:00.000Z',
+    resolvedAt: '2026-12-05T12:05:00.000Z',
+  },
+  'ownership.transfer.cancelled': {
+    transferId: randomUUID(),
+    serverId,
+    fromOwnerId: userId,
+    toUserId: randomUUID(),
+    requestedAt: '2026-12-05T12:00:00.000Z',
+    resolvedAt: '2026-12-05T12:05:00.000Z',
+    reason: 'RECIPIENT_LEFT',
+  },
+  // Mismo payload que ya publicaba servers, más requestedAt (nuevo).
+  'ownership.transferred': {
+    transferId: randomUUID(),
+    serverId,
+    previousOwnerId: userId,
+    newOwnerId: randomUUID(),
+    transferredAt: '2026-12-05T12:05:00.000Z',
+    requestedAt: '2026-12-05T12:00:00.000Z',
+  },
 } as const;
 
 for (const [type, payload] of Object.entries(validServersEvents)) {
@@ -308,6 +341,26 @@ test('message.created accepts an optional serverId', () => {
   assert.equal(invalid.ok, false);
 });
 
+test('message.created accepts an optional parentChannelId (only threads have it)', () => {
+  const parentChannelId = randomUUID();
+  const inThread = parseMessagingEvent(
+    'message.created',
+    json(messageCreated({ serverId, parentChannelId })),
+  );
+  assert.equal(inThread.ok && inThread.event.parentChannelId, parentChannelId);
+
+  // Sin el campo (fuera de un hilo, o un messaging viejo), el evento es el de siempre.
+  const without = parseMessagingEvent('message.created', json(messageCreated({ serverId })));
+  assert.equal(without.ok, true);
+  assert.equal(without.ok && 'parentChannelId' in without.event, false);
+
+  const invalid = parseMessagingEvent(
+    'message.created',
+    json(messageCreated({ parentChannelId: 'general' })),
+  );
+  assert.equal(invalid.ok, false);
+});
+
 const invalidMessagingCases: Array<[string, Record<string, unknown>, RegExp]> = [
   ['missing channelId', { channelId: undefined }, /channelId: invalid_type/],
   ['messageId that is not a uuid', { messageId: '123' }, /messageId: invalid_format/],
@@ -477,6 +530,46 @@ test('report events without valid reviewer ids go to the DLQ path', () => {
   const resolved = { ...validServersEvents['report.resolved'], status: 'PENDING' };
   assert.equal(
     parseServersEvent('report.resolved', json(serversMessage('report.resolved', resolved))).ok,
+    false,
+  );
+});
+
+test('parses message.deleted keeping only ids (content, deletedBy and byModerator are dropped)', () => {
+  const body = {
+    eventId: randomUUID(),
+    type: 'message.deleted',
+    channelId,
+    bucket: 202612,
+    messageId,
+    authorId: userId,
+    deletedBy: randomUUID(),
+    byModerator: true,
+    content: '',
+    edited: false,
+    deleted: true,
+    createdAt: '2026-12-01T10:00:00.000Z',
+    serverId,
+  };
+
+  const result = parseMessagingEvent('message.deleted', json(body));
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(result.event, {
+    eventId: body.eventId,
+    type: 'message.deleted',
+    channelId,
+    messageId,
+    serverId,
+  });
+
+  const withoutServer = parseMessagingEvent(
+    'message.deleted',
+    json({ ...body, serverId: undefined }),
+  );
+  assert.equal(withoutServer.ok, true);
+  assert.equal(
+    parseMessagingEvent('message.deleted', json({ ...body, messageId: 'nope' })).ok,
     false,
   );
 });

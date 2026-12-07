@@ -123,7 +123,21 @@ model Mention {
   @@id([userId, messageId])
   @@index([userId, channelId, createdAt])
   @@index([userId, createdAt(sort: Desc), messageId(sort: Desc)])
+  /// message.deleted borra las menciones de un mensaje para todos sus mencionados.
+  @@index([messageId])
   @@map("mentions")
+}
+
+/// Lápida de un mensaje de canal borrado (message.deleted de discordia-messaging).
+/// Un message.created que llega después (reintento o desorden) no vuelve a guardar
+/// sus menciones. Se purga con el canal (channel.deleted o server.deleted).
+model DeletedMessage {
+  messageId String   @id @map("message_id") @db.Uuid
+  channelId String   @map("channel_id") @db.Uuid
+  deletedAt DateTime @default(now()) @map("deleted_at") @db.Timestamptz(6)
+
+  @@index([channelId])
+  @@map("deleted_messages")
 }
 
 /// Conversación de mensajes directos (dm.created de discordia-messaging): siempre
@@ -214,4 +228,34 @@ model NotificationSetting {
   @@index([serverId])
   @@index([scopeType, scopeId])
   @@map("notification_settings")
+}
+
+/// Avisos de transferencia de propiedad de un servidor (consumidos de servers:
+/// ownership.transfer.requested/.rejected/.cancelled y ownership.transferred). Una
+/// fila por usuario y transferencia:
+/// - kind 'request': al destinatario (actor_id = dueño que la pidió); status sigue
+///   a la transferencia (PENDING hasta que se resuelve, con resolved_at);
+/// - kind 'accepted' | 'rejected': al dueño, con el resultado (actor_id =
+///   destinatario); created_at = cuándo se resolvió.
+/// Los CHECK de kind/status y el índice parcial de pendientes están escritos a mano
+/// en la migración. No suman al contador de menciones: "sin leer" (el punto de la
+/// campana) es read_at NULL, created_at > read_all_at y, si es 'request', que siga
+/// PENDING (una resuelta ya no pide nada). Servidores borrados o suspendidos no
+/// cuentan ni aparecen en el historial.
+model OwnershipTransferNotification {
+  userId     String    @map("user_id") @db.Uuid
+  transferId String    @map("transfer_id") @db.Uuid
+  serverId   String    @map("server_id") @db.Uuid
+  kind       String
+  actorId    String    @map("actor_id") @db.Uuid
+  status     String
+  createdAt  DateTime  @map("created_at") @db.Timestamptz(6)
+  resolvedAt DateTime? @map("resolved_at") @db.Timestamptz(6)
+  readAt     DateTime? @map("read_at") @db.Timestamptz(6)
+
+  @@id([userId, transferId])
+  @@index([userId, createdAt(sort: Desc), transferId(sort: Desc)])
+  @@index([transferId])
+  @@index([serverId])
+  @@map("ownership_transfer_notifications")
 }

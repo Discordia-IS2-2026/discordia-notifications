@@ -5,18 +5,28 @@ import {
   channelDeletedSchema,
   platformStatusUpdatedSchema,
   dmCreatedSchema,
+  friendRemovedSchema,
+  friendRequestAcceptedSchema,
+  friendRequestCreatedSchema,
   membershipAddedSchema,
   membershipRevokedSchema,
   messageCreatedSchema,
+  messageDeletedSchema,
+  ownershipTransferCancelledSchema,
+  ownershipTransferRejectedSchema,
+  ownershipTransferRequestedSchema,
+  ownershipTransferredSchema,
   reportCreatedSchema,
   reportResolvedSchema,
+  memberTimeoutUpdatedSchema,
+  memberTimeoutExpiredSchema,
   serverDeletedSchema,
   serverReactivatedSchema,
   serverSuspendedSchema,
   serverUpdatedSchema,
 } from './schemas.js';
 
-import type { MessagingEvent, ServersEvent, VoiceEvent } from './schemas.js';
+import type { MessagingEvent, ServersEvent, UsersEvent, VoiceEvent } from './schemas.js';
 import type { PlatformStatusUpdatedEvent } from './schemas.js';
 
 export type ParseResult<E> =
@@ -80,10 +90,17 @@ export const parseServersEvent: EventParser<ServersEvent> = createParser<Servers
   'server.updated': serverUpdatedSchema,
   'report.created': reportCreatedSchema,
   'report.resolved': reportResolvedSchema,
+  'member.timeout.updated': memberTimeoutUpdatedSchema,
+  'member.timeout.expired': memberTimeoutExpiredSchema,
+  'ownership.transfer.requested': ownershipTransferRequestedSchema,
+  'ownership.transfer.rejected': ownershipTransferRejectedSchema,
+  'ownership.transfer.cancelled': ownershipTransferCancelledSchema,
+  'ownership.transferred': ownershipTransferredSchema,
 });
 
 export const parseMessagingEvent: EventParser<MessagingEvent> = createParser<MessagingEvent>({
   'message.created': messageCreatedSchema,
+  'message.deleted': messageDeletedSchema,
   'dm.created': dmCreatedSchema,
 });
 
@@ -93,4 +110,10 @@ export const parseVoiceEvent: EventParser<VoiceEvent> = createParser<VoiceEvent>
 
 export const parsePlatformEvent = createParser<PlatformStatusUpdatedEvent>({
   'platform.status.updated': platformStatusUpdatedSchema,
+});
+
+export const parseUsersEvent: EventParser<UsersEvent> = createParser<UsersEvent>({
+  'friend.request.created': friendRequestCreatedSchema,
+  'friend.request.accepted': friendRequestAcceptedSchema,
+  'friend.removed': friendRemovedSchema,
 });

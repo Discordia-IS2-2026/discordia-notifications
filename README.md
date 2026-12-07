@@ -106,6 +106,15 @@ Contrato completo en `GET /openapi.json` y Swagger UI en `http://localhost:4040/
 | `POST /read-states/directs/:conversationId/ack` | Igual que el ack de canal, para una conversación de DM. Solo participantes: si no, 404. 204                                                                                                                           |
 | `POST /read-states/ack-all`                     | Marca todo como leído hasta `now()`, canales y DMs. 204                                                                                                                                                               |
 | `GET /read-states/history`                      | Centro de notificaciones: menciones y DMs recibidos en los últimos `NOTIFICATION_HISTORY_DAYS` días, del más nuevo al más viejo, con `read`. Query `limit` (1-50, default 20) y `cursor`. `{ "items", "nextCursor" }` |
+| `GET /read-states/ownership-transfers`          | Avisos de transferencia de propiedad sin leer (el punto de la campana): `{ "unreadCount" }`                                                                                                                           |
+| `POST /read-states/ownership-transfers/ack`     | Marca leídos los avisos de transferencia (no cambia ninguna transferencia). 204                                                                                                                                       |
+
+Canales que el usuario no puede ver (H-06): `GET /read-states` y el historial no los
+incluyen, y tampoco sus hilos. notifications le pregunta a servers en una sola llamada
+(`POST /internal/users/{userId}/visible-channels`), con la misma caché de 45 s por canal y
+usuario que usa para los avisos. Si servers no responde, devuelve todo como antes
+(fail-open) y deja un warn como mucho una vez por minuto. `channel.activity` y
+`mention.received` solo le llegan a quien ve el canal (fail-closed).
 
 `GET /read-states/history` lista menciones (`{ id: "mention:<messageId>", type, createdAt,
 read, serverId, channelId, messageId, authorId }`) y DMs recibidos (`{ id: "dm:<messageId>",
@@ -114,6 +123,12 @@ tablas `mentions` y `direct_inbox` (no hay tabla propia) y `read` usa el mismo p
 lectura que los no leídos. Solo canales vivos de servidores con membresía activa y
 conversaciones propias. Para la página siguiente se manda `nextCursor` como `cursor`; es
 `null` en la última. Decisiones en [ADR 0004](docs/adr/ADR-0004-notification-history.md).
+
+Con `types=mention,dm,ownership` (opt-in; sin `types` el historial es el de siempre)
+también vienen los avisos de transferencia de propiedad (`{ id: "ownership:<transferId>",
+type: "ownership", kind, createdAt, read, serverId, transferId, actorId, status,
+resolvedAt }`), de la tabla `ownership_transfer_notifications`. Ver
+`docs/contracts/consumed-events.md` (Transferencias de propiedad).
 
 ```bash
 curl -s "http://localhost:4040/read-states/history?limit=20" -H "x-user-id: $USER_ID"
@@ -197,17 +212,19 @@ Silenciar (#64) y nivel por canal o servidor (#65). Decisiones en
 resto. Solo cambian la notificación destacada y el push: los no leídos y el contador de
 menciones siguen igual.
 
-| Endpoint                                                  | Qué hace                                                                                                         |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `GET /notification-settings`                              | `{ servers: [{ serverId, level, muted }], channels: [{ serverId, channelId, level, muted }] }`, solo las propias |
-| `GET /notification-settings/effective?serverId&channelId` | `{ serverId, channelId, level, muted, source }`: nivel efectivo y de dónde sale                                  |
-| `PUT /notification-settings/servers/{serverId}`           | Body `{ "level": "all" \| "mentions" \| "none" \| null, "muted": bool }`. Miembro activo. 200                    |
-| `DELETE /notification-settings/servers/{serverId}`        | Vuelve al default. 204                                                                                           |
-| `PUT /notification-settings/channels/{channelId}`         | Body `{ "serverId", "level", "muted" }`. Miembro activo; el canal, si es conocido, de ese servidor. 200          |
-| `DELETE /notification-settings/channels/{channelId}`      | Vuelve a heredar del servidor. 204                                                                               |
+| Endpoint                                                                  | Qué hace                                                                                                         |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `GET /notification-settings`                                              | `{ servers: [{ serverId, level, muted }], channels: [{ serverId, channelId, level, muted }] }`, solo las propias |
+| `GET /notification-settings/effective?serverId&channelId&parentChannelId` | `{ serverId, channelId, level, muted, source }`: nivel efectivo y de dónde sale                                  |
+| `PUT /notification-settings/servers/{serverId}`                           | Body `{ "level": "all" \| "mentions" \| "none" \| null, "muted": bool }`. Miembro activo. 200                    |
+| `DELETE /notification-settings/servers/{serverId}`                        | Vuelve al default. 204                                                                                           |
+| `PUT /notification-settings/channels/{channelId}`                         | Body `{ "serverId", "level", "muted" }`. Miembro activo; el canal, si es conocido, de ese servidor. 200          |
+| `DELETE /notification-settings/channels/{channelId}`                      | Vuelve a heredar del servidor. 204                                                                               |
 
 Regla: servidor silenciado → nada (absoluto); si no, canal silenciado → nada; si no, el
-nivel del canal, el del servidor o `mentions` (default). `all` avisa cada mensaje
+nivel del canal, el del servidor o `mentions` (default). En un hilo sin preferencia propia
+se usa la de su canal padre (`parentChannelId` de `message.created`; en `/effective`, query
+opcional `parentChannelId`). `all` avisa cada mensaje
 (`channel.notification` + push), `mentions` solo menciones (`@everyone` y roles incluidos)
 y `none` nada. Antes de avisar se pregunta a discordia-servers quién puede ver el canal
 (caché de 45 s, reintentos y circuit breaker); si no responde, no se avisa (fail-closed).
@@ -276,11 +293,15 @@ socket.on('dm_read_state.updated', (event) => console.log('dm read', event));
   [`docs/contracts/consumed-events.md`](docs/contracts/consumed-events.md)):
   - `discordia-notifications.servers` ← `discordia.servers`: `membership.added`,
     `membership.revoked`, `server.deleted` y `channel.deleted`.
-  - `discordia-notifications.messaging` ← `discordia.messaging`: `message.created` y
-    `dm.created`. No se enlazan `dm.updated`, `dm.deleted` ni `dm.reaction.*`: traen el
+  - `discordia-notifications.messaging` ← `discordia.messaging`: `message.created`,
+    `message.deleted` (borra las menciones del mensaje) y `dm.created`. No se enlazan `dm.updated`, `dm.deleted` ni `dm.reaction.*`: traen el
     contenido del mensaje.
   - `discordia-notifications.voice` ← `discordia.voice`: `call.incoming` (push de llamada
     privada entrante con la app cerrada). No se enlazan `call.accepted` ni `call.ended`.
+  - `discordia-notifications.users` ← `discordia.users`: `friend.request.created`,
+    `friend.request.accepted` y `friend.removed` (US Amigos). Emite `friend.updated` por
+    socket a los dos usuarios (`src/consumers/users.consumer.ts` y `projectUsersEvent` en
+    `src/consumers/event-processor.ts`).
 - Cada evento se aplica en una transacción junto con su `eventId` en `processed_events`
   (idempotencia), y se ackea después del commit. Los eventos inválidos van directo a la
   DLQ. Los fallos transitorios se reintentan 3 veces con backoff y después van a la DLQ.
@@ -328,6 +349,7 @@ retrocede.
 | `RABBITMQ_MESSAGING_EXCHANGE` | no        | `discordia.messaging` | Exchange de eventos de messaging                            |
 | `RABBITMQ_SERVERS_EXCHANGE`   | no        | `discordia.servers`   | Exchange de eventos de servers                              |
 | `RABBITMQ_VOICE_EXCHANGE`     | no        | `discordia.voice`     | Exchange de eventos de voice (llamadas privadas)            |
+| `RABBITMQ_USERS_EXCHANGE`     | no        | `discordia.users`     | Exchange de eventos de users (amigos)                       |
 | `NOTIFICATION_HISTORY_DAYS`   | no        | `30`                  | Ventana del centro de notificaciones, en días (entero >= 1) |
 | `VAPID_PUBLIC_KEY`            | no        |                       | Clave pública VAPID. Sin las tres, push deshabilitado       |
 | `VAPID_PRIVATE_KEY`           | no        |                       | Clave privada VAPID (secreto)                               |

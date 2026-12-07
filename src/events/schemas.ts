@@ -99,6 +99,62 @@ export const reportResolvedSchema = serversEnvelope(
   }),
 );
 
+// Aislamiento temporal de un miembro (US "Silenciar temporalmente"). Solo avisos:
+// `until` se acepta pero se descarta (null = levantado); expired puede llegar viejo
+// (el aislamiento se reemplazó por otro más largo), así que no significa "ya no
+// está aislado". El cliente vuelve a pedir el estado a servers.
+export const memberTimeoutUpdatedSchema = serversEnvelope(
+  'member.timeout.updated',
+  z.object({ serverId: id, userId: id }),
+);
+
+export const memberTimeoutExpiredSchema = serversEnvelope(
+  'member.timeout.expired',
+  z.object({ serverId: id, userId: id }),
+);
+
+// Transferencia de propiedad de un servidor (avisos al destinatario y al dueño).
+// Todos traen la transferencia completa para tolerar desorden: una resolución que
+// llega antes que su requested igual deja la fila resuelta.
+const ownershipTransfer = {
+  transferId: id,
+  serverId: id,
+  fromOwnerId: id,
+  toUserId: id,
+  requestedAt: timestamp,
+};
+
+export const ownershipTransferRequestedSchema = serversEnvelope(
+  'ownership.transfer.requested',
+  z.object(ownershipTransfer),
+);
+
+export const ownershipTransferRejectedSchema = serversEnvelope(
+  'ownership.transfer.rejected',
+  z.object({ ...ownershipTransfer, resolvedAt: timestamp }),
+);
+
+// reason: OWNER (la canceló el dueño), RECIPIENT_LEFT, RECIPIENT_KICKED o
+// RECIPIENT_BANNED. Se acepta cualquier texto: un motivo nuevo no debe ir a la DLQ.
+export const ownershipTransferCancelledSchema = serversEnvelope(
+  'ownership.transfer.cancelled',
+  z.object({ ...ownershipTransfer, resolvedAt: timestamp, reason: z.string().min(1) }),
+);
+
+// Aceptada: el evento que ya publicaba servers. requestedAt es nuevo y opcional
+// (los eventos viejos no lo traen); sin él, la solicitud toma transferredAt.
+export const ownershipTransferredSchema = serversEnvelope(
+  'ownership.transferred',
+  z.object({
+    transferId: id,
+    serverId: id,
+    previousOwnerId: id,
+    newOwnerId: id,
+    transferredAt: timestamp,
+    requestedAt: timestamp.optional(),
+  }),
+);
+
 // --- discordia-messaging: evento plano, sin envoltura ---
 
 export const messageCreatedSchema = z.object({
@@ -117,6 +173,21 @@ export const messageCreatedSchema = z.object({
   mentionsEveryone: z.boolean().optional(),
   // Messaging lo publica cuando su chequeo de membresía lo devuelve; sigue siendo
   // opcional (un evento sin él se aplica igual, sin atribuir el canal a un servidor).
+  serverId: id.nullish(),
+  // Solo si el canal es un hilo: el canal del que salió. Le aplica al hilo las
+  // preferencias de notificación de ese canal cuando el hilo no tiene las suyas.
+  // Un messaging o servers sin actualizar no lo manda: se resuelve como un canal.
+  parentChannelId: id.optional(),
+});
+
+// message.deleted: mensaje de canal (o hilo) borrado. Solo ids: content viene vacío
+// por contrato y, si llegara, el objeto lo descarta, igual que deletedBy y byModerator
+// (las menciones se borran igual sea quien sea que lo borró).
+export const messageDeletedSchema = z.object({
+  eventId: id,
+  type: z.literal('message.deleted'),
+  channelId: id,
+  messageId: id,
   serverId: id.nullish(),
 });
 
@@ -161,6 +232,63 @@ export const callIncomingSchema = z
     },
   );
 
+// --- discordia-users: { eventId, type, occurredAt, payload: {...} } (US Amigos) ---
+// Users los publica desde su outbox (ver discordia-users/docs/EVENTOS_RABBITMQ.md).
+// Solo ids: nada de nombres ni avatares. Son avisos: el cliente vuelve a pedir
+// GET /users/me/friends, así que no importa si llegan fuera de orden.
+const usersEnvelope = serversEnvelope;
+
+const differentUsers =
+  (a: string, b: string) =>
+  (payload: Record<string, unknown>): boolean =>
+    String(payload[a]).toLowerCase() !== String(payload[b]).toLowerCase();
+
+export const friendRequestCreatedSchema = usersEnvelope(
+  'friend.request.created',
+  z
+    .object({ requesterId: id, addresseeId: id, createdAt: timestamp })
+    .refine(differentUsers('requesterId', 'addresseeId'), {
+      message: 'requesterId and addresseeId must differ',
+      path: ['addresseeId'],
+    }),
+);
+
+// requesterId: quien mandó la solicitud. addresseeId: quien la aceptó.
+export const friendRequestAcceptedSchema = usersEnvelope(
+  'friend.request.accepted',
+  z
+    .object({ requesterId: id, addresseeId: id, acceptedAt: timestamp })
+    .refine(differentUsers('requesterId', 'addresseeId'), {
+      message: 'requesterId and addresseeId must differ',
+      path: ['addresseeId'],
+    }),
+);
+
+// userId: quien la borró. reason se acepta para validar el contrato, pero al otro
+// usuario no se le reenvía (no se le avisa "te rechazaron").
+export const friendRemovedSchema = usersEnvelope(
+  'friend.removed',
+  z
+    .object({
+      userId: id,
+      otherUserId: id,
+      reason: z.enum(['declined', 'cancelled', 'removed']),
+      removedAt: timestamp,
+    })
+    .refine(differentUsers('userId', 'otherUserId'), {
+      message: 'userId and otherUserId must differ',
+      path: ['otherUserId'],
+    }),
+);
+
+export type FriendRequestCreatedEvent = z.infer<typeof friendRequestCreatedSchema>;
+export type FriendRequestAcceptedEvent = z.infer<typeof friendRequestAcceptedSchema>;
+export type FriendRemovedEvent = z.infer<typeof friendRemovedSchema>;
+
+/** Lo que llega por la cola de users: cambios de amistad. */
+export type UsersEvent =
+  FriendRequestCreatedEvent | FriendRequestAcceptedEvent | FriendRemovedEvent;
+
 export type MembershipAddedEvent = z.infer<typeof membershipAddedSchema>;
 export type MembershipRevokedEvent = z.infer<typeof membershipRevokedSchema>;
 export type ServerDeletedEvent = z.infer<typeof serverDeletedSchema>;
@@ -170,7 +298,19 @@ export type ServerReactivatedEvent = z.infer<typeof serverReactivatedSchema>;
 export type ServerUpdatedEvent = z.infer<typeof serverUpdatedSchema>;
 export type ReportCreatedEvent = z.infer<typeof reportCreatedSchema>;
 export type ReportResolvedEvent = z.infer<typeof reportResolvedSchema>;
+export type MemberTimeoutUpdatedEvent = z.infer<typeof memberTimeoutUpdatedSchema>;
+export type MemberTimeoutExpiredEvent = z.infer<typeof memberTimeoutExpiredSchema>;
+export type OwnershipTransferRequestedEvent = z.infer<typeof ownershipTransferRequestedSchema>;
+export type OwnershipTransferRejectedEvent = z.infer<typeof ownershipTransferRejectedSchema>;
+export type OwnershipTransferCancelledEvent = z.infer<typeof ownershipTransferCancelledSchema>;
+export type OwnershipTransferredEvent = z.infer<typeof ownershipTransferredSchema>;
+export type OwnershipTransferEvent =
+  | OwnershipTransferRequestedEvent
+  | OwnershipTransferRejectedEvent
+  | OwnershipTransferCancelledEvent
+  | OwnershipTransferredEvent;
 export type MessageCreatedEvent = z.infer<typeof messageCreatedSchema>;
+export type MessageDeletedEvent = z.infer<typeof messageDeletedSchema>;
 export type DmCreatedEvent = z.infer<typeof dmCreatedSchema>;
 
 export type CallIncomingEvent = z.infer<typeof callIncomingSchema>;
@@ -178,8 +318,8 @@ export type CallIncomingEvent = z.infer<typeof callIncomingSchema>;
 /** Lo que llega por la cola de voice: llamadas privadas entrantes. */
 export type VoiceEvent = CallIncomingEvent;
 
-/** Lo que llega por la cola de messaging: mensajes de canal y DMs nuevos. */
-export type MessagingEvent = MessageCreatedEvent | DmCreatedEvent;
+/** Lo que llega por la cola de messaging: mensajes de canal (nuevos y borrados) y DMs nuevos. */
+export type MessagingEvent = MessageCreatedEvent | MessageDeletedEvent | DmCreatedEvent;
 
 export type ServersEvent =
   | MembershipAddedEvent
@@ -190,6 +330,9 @@ export type ServersEvent =
   | ServerReactivatedEvent
   | ServerUpdatedEvent
   | ReportCreatedEvent
-  | ReportResolvedEvent;
+  | ReportResolvedEvent
+  | MemberTimeoutUpdatedEvent
+  | MemberTimeoutExpiredEvent
+  | OwnershipTransferEvent;
 
-export type ConsumedEvent = ServersEvent | MessagingEvent | VoiceEvent;
+export type ConsumedEvent = ServersEvent | MessagingEvent | VoiceEvent | UsersEvent;

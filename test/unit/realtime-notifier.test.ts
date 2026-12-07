@@ -454,3 +454,59 @@ test('report.resolved goes to each reviewer room with the closing status', () =>
     ],
   ]);
 });
+
+test('channel.read_state is emitted as read_state.updated, the same payload as after an ack', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'channel.read_state',
+      userId,
+      channelId,
+      lastReadAt: new Date('2026-12-01T09:00:00.000Z'),
+      mentionCount: 1,
+    },
+  ]);
+
+  assert.deepEqual(calls, [
+    [
+      'emit',
+      `user:${userId}`,
+      'read_state.updated',
+      { channelId, lastReadAt: '2026-12-01T09:00:00.000Z', mentionCount: 1 },
+    ],
+  ]);
+});
+
+test('channel.activity with recipients goes to each user room, not the server room (H-06)', () => {
+  const { io, calls } = fakeIo();
+  const { logger } = spyLogger();
+  const [ana, bruno] = [randomUUID(), randomUUID()];
+  const lastMessageId = '6c3a1b40-9e7a-11f0-8de9-0242ac120002';
+  const authorId = randomUUID();
+
+  createRealtimeNotifier(io, logger).publish([
+    {
+      type: 'channel.activity',
+      serverId,
+      channelId,
+      lastMessageId,
+      lastMessageAt,
+      authorId,
+      recipients: [ana, bruno],
+    },
+  ]);
+
+  const payload = {
+    serverId,
+    channelId,
+    lastMessageId,
+    lastMessageAt: '2026-09-30T12:00:00.000Z',
+    authorId,
+  };
+  assert.deepEqual(calls, [
+    ['emit', `user:${ana}`, 'channel.activity', payload],
+    ['emit', `user:${bruno}`, 'channel.activity', payload],
+  ]);
+});

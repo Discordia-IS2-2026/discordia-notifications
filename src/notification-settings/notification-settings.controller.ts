@@ -14,7 +14,7 @@ import type {
   NotificationSettingRow,
   NotificationSettingsRepository,
 } from './notification-settings.repository.js';
-import { resolveNotificationLevel } from './resolve.js';
+import { resolveChannelNotificationLevel } from './resolve.js';
 
 const sendNoContent = (res: ServerResponse): void => {
   res.writeHead(204);
@@ -143,18 +143,23 @@ export class NotificationSettingsController {
   async effective(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== 'GET') throw new MethodNotAllowedError(['GET']);
     const userId = getUserId(req.headers);
-    const { serverId, channelId } = parseEffectiveQuery(
+    const { serverId, channelId, parentChannelId } = parseEffectiveQuery(
       new URL(req.url ?? '/', 'http://notifications').searchParams,
     );
     if (!(await this.repository.isActiveMember(userId, serverId))) {
       throw new NotFoundError('server not found');
     }
-    const settings = await this.repository.find(userId, serverId, channelId ?? undefined);
+    const settings = await this.repository.find(
+      userId,
+      serverId,
+      channelId ?? undefined,
+      parentChannelId ?? undefined,
+    );
     res.setHeader('Cache-Control', 'private, no-store');
     sendJson(res, 200, {
       serverId,
       channelId,
-      ...resolveNotificationLevel(channelId ? settings : { server: settings.server }),
+      ...resolveChannelNotificationLevel(channelId ? settings : { server: settings.server }),
     });
   }
 }

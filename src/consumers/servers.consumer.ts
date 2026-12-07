@@ -3,6 +3,7 @@ import type { Logger } from 'pino';
 import { parseServersEvent } from '../events/parse.js';
 import type { ServersEvent } from '../events/schemas.js';
 import type { ChannelSetup } from '../infra/rabbitmq/connection.js';
+import type { PushNotifier } from '../push/notifier.js';
 import type { RealtimeNotifier } from '../realtime/notifier.js';
 import { createEventConsumer } from './event-consumer.js';
 import type { RetryPolicy } from './event-consumer.js';
@@ -21,6 +22,12 @@ export const SERVERS_ROUTING_KEYS = [
   'server.updated',
   'report.created',
   'report.resolved',
+  'member.timeout.updated',
+  'member.timeout.expired',
+  'ownership.transfer.requested',
+  'ownership.transfer.rejected',
+  'ownership.transfer.cancelled',
+  'ownership.transferred',
 ] as const;
 
 export interface ServersConsumerOptions {
@@ -30,17 +37,23 @@ export interface ServersConsumerOptions {
   logger: Logger;
   /** Emisiones de Socket.IO después del commit; sin él, no emite. */
   realtime?: RealtimeNotifier;
+  /** Push después del commit (transferencias de propiedad); sin él, no manda. */
+  push?: PushNotifier;
   /** Solo para tests: una cola propia para no competir con el servicio corriendo. */
   queue?: string;
   retry?: RetryPolicy;
 }
 
-/** Membresías, servidores (estado y configuración), canales borrados y reportes, desde discordia-servers. */
+/**
+ * Membresías, servidores (estado y configuración), canales borrados, reportes,
+ * aislamientos y transferencias de propiedad, desde discordia-servers.
+ */
 export const serversConsumer = ({
   db,
   exchange,
   logger,
   realtime,
+  push,
   queue = SERVERS_QUEUE,
   retry,
 }: ServersConsumerOptions): ChannelSetup =>
@@ -49,7 +62,7 @@ export const serversConsumer = ({
     exchange,
     routingKeys: SERVERS_ROUTING_KEYS,
     parse: parseServersEvent,
-    process: createEventProcessor(db, projectServersEvent, realtime),
+    process: createEventProcessor(db, projectServersEvent, realtime, push),
     logger,
     retry,
   });
